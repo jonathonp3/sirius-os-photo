@@ -13,6 +13,7 @@ pub struct AppSettings {
     pub preserve_metadata: bool,
     pub remove_gps: bool,
     pub theme: String,
+    pub custom_theme_file: Option<PathBuf>,
     pub hide_panels_on_fullscreen: bool,
 }
 
@@ -26,6 +27,7 @@ impl Default for AppSettings {
             preserve_metadata: true,
             remove_gps: false,
             theme: "system".to_string(),
+            custom_theme_file: None,
             hide_panels_on_fullscreen: false,
         }
     }
@@ -84,6 +86,7 @@ mod tests {
                 default_format: 1,
                 default_quality: 85,
                 theme: "dark".to_string(),
+                custom_theme_file: Some(PathBuf::from("/tmp/theme.css")),
                 ..AppSettings::default()
             },
         };
@@ -102,6 +105,10 @@ mod tests {
             state.settings.default_quality
         );
         assert_eq!(parsed.settings.theme, state.settings.theme);
+        assert_eq!(
+            parsed.settings.custom_theme_file,
+            state.settings.custom_theme_file
+        );
     }
 
     #[test]
@@ -114,6 +121,7 @@ mod tests {
         assert!(parsed.settings.preserve_metadata);
         assert!(!parsed.settings.remove_gps);
         assert_eq!(parsed.settings.theme, "system");
+        assert!(parsed.settings.custom_theme_file.is_none());
         assert!(!parsed.settings.hide_panels_on_fullscreen);
     }
 }

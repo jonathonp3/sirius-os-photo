@@ -30,6 +30,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Drag and drop images or folders onto the window
 - Preserve EXIF metadata or strip it; optionally remove GPS location
 - Settings window with persistent export defaults, theme, and fullscreen behavior
+- Custom GTK4 CSS theme file picker with persistent selection
 - About dialog with version and project information
 - Export to JPEG, PNG, WebP, TIFF, or BMP
 - JPEG quality control
@@ -72,7 +73,12 @@ Settings persist in `~/.config/auriga/state.json` and include:
 - Preserve EXIF metadata default
 - Remove GPS location default
 - Theme: System / Light / Dark
+- Custom GTK4 CSS theme file (Choose / Clear)
 - Hide panels when entering fullscreen
+
+The custom theme picker loads a GTK4 CSS file and applies it above the normal
+application styles. Use **Clear** to return to the built-in System / Light /
+Dark theme.
 
 ## Making 500×500 album art
 

@@ -101,6 +101,7 @@ struct Editor {
     zoom: RefCell<ZoomMode>,
     zoom_label: gtk::Label,
     settings_window: RefCell<Option<adw::Window>>,
+    custom_css_provider: RefCell<Option<gtk::CssProvider>>,
     crop_switch: gtk::Switch,
     crop_x_spin: gtk::SpinButton,
     crop_y_spin: gtk::SpinButton,
@@ -149,6 +150,7 @@ impl Editor {
             .default_width(1280)
             .default_height(820)
             .build();
+        let custom_css_provider = load_custom_theme(defaults.custom_theme_file.as_deref());
 
         let header = adw::HeaderBar::new();
         let title = gtk::Label::new(Some("Auriga"));
@@ -478,6 +480,7 @@ impl Editor {
             zoom: RefCell::new(ZoomMode::Fit),
             zoom_label,
             settings_window: RefCell::new(None),
+            custom_css_provider: RefCell::new(custom_css_provider),
             crop_switch,
             crop_x_spin,
             crop_y_spin,
@@ -1726,6 +1729,19 @@ impl Editor {
         state.save();
     }
 
+    fn set_custom_theme(&self, path: Option<PathBuf>) -> bool {
+        if let Some(display) = gtk::gdk::Display::default() {
+            if let Some(provider) = self.custom_css_provider.borrow().as_ref() {
+                gtk::style_context_remove_provider_for_display(&display, provider);
+            }
+        }
+        let provider = load_custom_theme(path.as_deref());
+        let loaded = path.is_none() || provider.is_some();
+        *self.custom_css_provider.borrow_mut() = provider;
+        self.update_settings(|settings| settings.custom_theme_file = path);
+        loaded
+    }
+
     fn show_settings(self: &Rc<Self>) {
         if let Some(window) = self.settings_window.borrow().as_ref() {
             window.present();
@@ -1812,6 +1828,24 @@ impl Editor {
         theme_row.set_title("Window theme");
         theme_row.add_suffix(&theme_dropdown);
         appearance_group.add(&theme_row);
+        let custom_theme_row = adw::ActionRow::new();
+        custom_theme_row.set_title("Custom CSS theme");
+        custom_theme_row.set_subtitle(
+            &settings
+                .custom_theme_file
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "Not set".to_string()),
+        );
+        let choose_custom_button = gtk::Button::with_label("Choose…");
+        let clear_custom_button = gtk::Button::with_label("Clear");
+        clear_custom_button.set_sensitive(settings.custom_theme_file.is_some());
+        let custom_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        custom_buttons.set_valign(gtk::Align::Center);
+        custom_buttons.append(&clear_custom_button);
+        custom_buttons.append(&choose_custom_button);
+        custom_theme_row.add_suffix(&custom_buttons);
+        appearance_group.add(&custom_theme_row);
         page.add(&appearance_group);
 
         let viewer_group = adw::PreferencesGroup::new();
@@ -1904,6 +1938,54 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(self);
+        let row_for_choose = custom_theme_row.clone();
+        let clear_for_choose = clear_custom_button.clone();
+        let settings_parent = window.clone();
+        choose_custom_button.connect_clicked(move |_| {
+            let dialog = gtk::FileDialog::new();
+            dialog.set_title("Choose custom CSS theme");
+            dialog.set_modal(true);
+            let weak = weak.clone();
+            let row = row_for_choose.clone();
+            let clear = clear_for_choose.clone();
+            dialog.open(
+                Some(&settings_parent),
+                gio::Cancellable::NONE,
+                move |result| {
+                    let Ok(file) = result else {
+                        return;
+                    };
+                    let Some(path) = file.path() else {
+                        return;
+                    };
+                    let Some(editor) = weak.upgrade() else {
+                        return;
+                    };
+                    if editor.set_custom_theme(Some(path.clone())) {
+                        row.set_subtitle(&path.display().to_string());
+                        clear.set_sensitive(true);
+                        editor
+                            .status
+                            .set_text(&format!("Loaded custom theme {}", path.display()));
+                    } else {
+                        row.set_subtitle("Could not load file");
+                        editor.status.set_text("Could not load custom theme");
+                    }
+                },
+            );
+        });
+        let weak = Rc::downgrade(self);
+        let row_for_clear = custom_theme_row.clone();
+        let clear_button_self = clear_custom_button.clone();
+        clear_custom_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.set_custom_theme(None);
+                row_for_clear.set_subtitle("Not set");
+                clear_button_self.set_sensitive(false);
+                editor.status.set_text("Custom theme cleared");
+            }
+        });
+        let weak = Rc::downgrade(self);
         hide_fullscreen_row.connect_active_notify(move |row| {
             if let Some(editor) = weak.upgrade() {
                 let active = row.is_active();
@@ -1976,6 +2058,22 @@ fn apply_theme(theme: &str) {
         _ => adw::ColorScheme::Default,
     };
     adw::StyleManager::default().set_color_scheme(scheme);
+}
+
+fn load_custom_theme(path: Option<&Path>) -> Option<gtk::CssProvider> {
+    let path = path?;
+    if !path.is_file() {
+        return None;
+    }
+    let display = gtk::gdk::Display::default()?;
+    let provider = gtk::CssProvider::new();
+    provider.load_from_path(path);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 100,
+    );
+    Some(provider)
 }
 
 fn dimension_spin() -> gtk::SpinButton {
