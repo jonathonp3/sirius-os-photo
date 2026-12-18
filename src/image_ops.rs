@@ -98,8 +98,8 @@ impl FillMode {
             Self::Stretch => "Scale (stretch)",
             Self::BlurredBackground => "Blurred background",
             Self::Crop => "Crop to fill",
-            Self::Black => "Black background",
-            Self::White => "White background",
+            Self::Black => "Fit + black background",
+            Self::White => "Fit + white background",
         }
     }
 }
@@ -516,6 +516,42 @@ mod tests {
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap();
         assert_eq!((exported.width(), exported.height()), (64, 64));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn white_padding_matches_the_album_art_workflow() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-pad-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.png");
+        let target = directory.join("output.png");
+        image::RgbImage::from_pixel(100, 50, image::Rgb([20, 40, 60]))
+            .save(&source)
+            .unwrap();
+        let options = ExportOptions {
+            width: Some(64),
+            height: Some(64),
+            keep_aspect: true,
+            force_exact: true,
+            fill_mode: FillMode::White,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+        };
+        export_image(&source, &target, &options).unwrap();
+        let exported = image::open(&target).unwrap().to_rgb8();
+        assert_eq!((exported.width(), exported.height()), (64, 64));
+        assert_eq!(exported.get_pixel(0, 0).0, [255, 255, 255]);
         let _ = std::fs::remove_dir_all(directory);
     }
 

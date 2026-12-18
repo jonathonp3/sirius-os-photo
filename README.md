@@ -26,13 +26,18 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 
 ## Making 500×500 album art
 
-1. Enable **Resize**
-2. Set **Width** and **Height** to `500`
-3. Leave **Force exact size** enabled
-4. Choose **Exact-size mode → Scale (stretch)** for a direct 500×500 scale with
-   no blurred background, or **Crop to fill** to preserve proportions by
-   cropping
-5. Choose the output folder and click **Export all**
+1. Click **Album art 500×500**. This enables resize, sets `500×500`, turns on
+   **Force exact size**, selects **Fit + white background**, and selects
+   JPEG.
+2. Choose the output folder.
+3. Click **Export all**.
+
+This reproduces the GIMP workflow: scale the image to fit inside `500×500`
+(for example `500×375`), place it centered on a `500×500` white canvas, and
+export a non-progressive JPEG.
+
+Auriga's JPEG output is baseline/non-progressive. To use a different canvas
+fill, change **Exact-size mode** before exporting.
 
 ## Supported formats
 

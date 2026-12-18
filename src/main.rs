@@ -178,6 +178,10 @@ impl Editor {
         resize_grid.attach(&fill_mode_dropdown, 1, 5, 1, 1);
         resize_grid.attach(&gtk::Label::new(Some("Resampling")), 0, 6, 1, 1);
         resize_grid.attach(&filter_dropdown, 1, 6, 1, 1);
+        let album_art_button = gtk::Button::with_label("Album art 500×500");
+        album_art_button.set_tooltip_text(Some(
+            "Fit the image inside 500×500 and center it on a white canvas; export JPEG",
+        ));
 
         let rotate_left = gtk::Button::with_label("Rotate left");
         let rotate_right = gtk::Button::with_label("Rotate right");
@@ -238,6 +242,7 @@ impl Editor {
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("Resize"));
         controls.append(&resize_grid);
+        controls.append(&album_art_button);
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("Transform"));
         controls.append(&transform_grid);
@@ -346,6 +351,12 @@ impl Editor {
         editor.force_exact_switch.connect_active_notify(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.update_resize_controls();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        album_art_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.apply_album_art_preset();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -606,6 +617,23 @@ impl Editor {
         self.force_exact_switch.set_sensitive(resizing);
         self.keep_aspect_switch.set_sensitive(resizing && !exact);
         self.fill_mode_dropdown.set_sensitive(resizing && exact);
+    }
+
+    fn apply_album_art_preset(&self) {
+        self.resize_switch.set_active(true);
+        self.force_exact_switch.set_active(true);
+        self.set_dimensions(500, 500);
+        let white = FillMode::ALL
+            .iter()
+            .position(|mode| *mode == FillMode::White)
+            .unwrap_or(0) as u32;
+        self.fill_mode_dropdown.set_selected(white);
+        self.format_dropdown.set_selected(OutputFormat::Jpeg as u32);
+        self.quality_spin.set_value(90.0);
+        self.quality_spin.set_sensitive(true);
+        self.update_resize_controls();
+        self.status
+            .set_text("Album art preset: 500×500 JPEG, fit and centered on a white canvas");
     }
 
     fn on_height_changed(&self, value: f64) {
