@@ -9,7 +9,7 @@
     <name>Sirius OS</name>
   </developer>
   <description>
-    <p>Auriga is the native photo utility for Sirius OS. It previews photos, shows image and EXIF metadata, resizes with several resampling filters, rotates and flips, and exports batches to JPEG, PNG, WebP, TIFF, or BMP with safe output naming.</p>
+    <p>Auriga is the native photo utility for Sirius OS. It previews photos, shows image and EXIF metadata, resizes with several resampling filters, rotates and flips, and exports batches to JPEG, PNG, WebP, TIFF, or BMP with safe output naming. Apple HEIC/HEIF and AVIF photos can be opened and converted to any export format.</p>
   </description>
   <launchable type="desktop-id">org.siriusos.Auriga.desktop</launchable>
   <provides>
@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.1.5" date="2026-12-18">
+      <description><p>Adds pure-Rust HEIC/HEIF and AVIF input support, so Apple photos and AVIF files can be opened and converted to JPEG, PNG, WebP, TIFF, or BMP. Adds a Supported formats button in the Export panel.</p></description>
+    </release>
     <release version="0.1.4" date="2026-12-18">
       <description><p>Adds fullscreen and picture-only viewing. Panels can be hidden with the header button, F10, H, or by double-clicking the photo; F11 toggles fullscreen and Escape restores the UI.</p></description>
     </release>

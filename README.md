@@ -10,6 +10,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 ## Features
 
 - Open single images, multiple images, or image folders
+- Open Apple HEIC/HEIF and AVIF photos and convert them to other formats
 - Preview the selected image with transparency support
 - Show format, dimensions, color type, bits per pixel, file size, and EXIF
   fields such as camera, lens, date, exposure, aperture, ISO, and focal length
@@ -60,7 +61,7 @@ fill, change **Exact-size mode** before exporting.
 Input:
 
 ```text
-JPEG, PNG, WebP, TIFF, BMP, GIF, TGA
+JPEG, PNG, WebP, TIFF, BMP, GIF, TGA, HEIC, HEIF, AVIF
 ```
 
 Output:
@@ -68,6 +69,10 @@ Output:
 ```text
 JPEG, PNG, WebP (lossless), TIFF, BMP
 ```
+
+HEIC/HEIF and AVIF are read-only inputs. Open them and export to JPEG, PNG,
+WebP, TIFF, or BMP. The **Supported formats** button in the Export panel shows
+the same list inside Auriga.
 
 ## Build
 

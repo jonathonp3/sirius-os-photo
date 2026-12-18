@@ -260,6 +260,7 @@ impl Editor {
         export_grid.attach(&gtk::Label::new(Some("Output folder")), 0, 2, 1, 1);
         export_grid.attach(&output_row, 1, 2, 1, 1);
         export_grid.attach(&export_panel_button, 0, 3, 2, 1);
+        let supported_formats_button = gtk::Button::with_label("Supported formats");
 
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
         controls.set_margin_top(14);
@@ -278,6 +279,7 @@ impl Editor {
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("Export"));
         controls.append(&export_grid);
+        controls.append(&supported_formats_button);
 
         let controls_scroll = gtk::ScrolledWindow::builder()
             .child(&controls)
@@ -369,6 +371,12 @@ impl Editor {
         header_export_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.export_all();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        supported_formats_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.show_supported_formats();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -1066,6 +1074,22 @@ impl Editor {
         dialog.set_close_response("close");
         dialog.present(Some(&self.window));
     }
+
+    fn show_supported_formats(&self) {
+        let dialog = adw::AlertDialog::builder()
+            .heading("Supported formats")
+            .body(
+                "Open: JPEG, PNG, WebP, TIFF, BMP, GIF, TGA, HEIC, HEIF, AVIF\n\n\
+                 Export: JPEG, PNG, WebP (lossless), TIFF, BMP\n\n\
+                 HEIC/HEIF (Apple) and AVIF are read-only inputs. Open them and \
+                 export to JPEG, PNG, WebP, TIFF, or BMP to convert.",
+            )
+            .build();
+        dialog.add_response("close", "Close");
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+        dialog.present(Some(&self.window));
+    }
 }
 
 fn section_heading(text: &str) -> gtk::Label {
@@ -1106,7 +1130,22 @@ fn is_image_path(path: &Path) -> bool {
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "bmp" | "gif" | "tga")
+        Some(
+            "jpg"
+                | "jpeg"
+                | "png"
+                | "webp"
+                | "tif"
+                | "tiff"
+                | "bmp"
+                | "gif"
+                | "tga"
+                | "heic"
+                | "heif"
+                | "hif"
+                | "avif"
+                | "avis"
+        )
     )
 }
 

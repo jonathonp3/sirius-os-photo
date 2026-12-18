@@ -147,6 +147,9 @@ pub struct LoadedImage {
 }
 
 pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
+    if is_heif_path(path) {
+        return load_heif_image(path);
+    }
     let reader = ImageReader::open(path)
         .map_err(|error| format!("could not open {}: {error}", path.display()))?
         .with_guessed_format()
@@ -175,6 +178,58 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         exif: read_exif(path),
     };
     Ok(LoadedImage { image, info })
+}
+
+fn load_heif_image(path: &Path) -> Result<LoadedImage, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let decoded = heifer::decode_srgb_rgba8(&bytes, &heifer::Options::default())
+        .map_err(|error| format!("could not decode {}: {error}", path.display()))?;
+    let width = decoded.width;
+    let height = decoded.height;
+    let rgba = decoded.data;
+    let image = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| {
+        format!(
+            "decoded image buffer for {} has unexpected dimensions",
+            path.display()
+        )
+    })?;
+    let format = if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "avif" | "avis"))
+    {
+        "AVIF"
+    } else {
+        "HEIC/HEIF"
+    };
+    let file_size = std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    Ok(LoadedImage {
+        image: DynamicImage::ImageRgba8(image),
+        info: ImageInfo {
+            format: format.to_string(),
+            width,
+            height,
+            color: "Rgba8 (sRGB)".to_string(),
+            bits_per_pixel: 32,
+            file_size,
+            exif: Vec::new(),
+        },
+    })
+}
+
+fn is_heif_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|extension| {
+            matches!(
+                extension.as_str(),
+                "heic" | "heif" | "hif" | "avif" | "avis"
+            )
+        })
 }
 
 pub fn export_image(source: &Path, target: &Path, options: &ExportOptions) -> Result<(), String> {
