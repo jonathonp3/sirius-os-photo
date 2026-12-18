@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Auriga
+GenericName=Photo Resizer
+Comment=Resize, convert, and inspect photos
+Exec=auriga %U
+Icon=org.siriusos.Auriga
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.siriusos.Auriga
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/webp;image/tiff;image/bmp;image/gif;
+Keywords=photo;image;resize;convert;metadata;batch;

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.siriusos.Auriga</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Auriga</name>
+  <summary>Resize, convert, and inspect photos</summary>
+  <developer id="org.siriusos">
+    <name>Sirius OS</name>
+  </developer>
+  <description>
+    <p>Auriga is the native photo utility for Sirius OS. It previews photos, shows image and EXIF metadata, resizes with several resampling filters, rotates and flips, and exports batches to JPEG, PNG, WebP, TIFF, or BMP with safe output naming.</p>
+  </description>
+  <launchable type="desktop-id">org.siriusos.Auriga.desktop</launchable>
+  <provides>
+    <binary>auriga</binary>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+  </categories>
+  <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-18">
+      <description><p>Initial release with image preview, metadata inspection, resizing, rotation and flips, batch format conversion, and safe output naming.</p></description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
