@@ -19,6 +19,9 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Choose Nearest, Triangle, Catmull-Rom, or Lanczos3 resampling
 - Rotate 90° left/right or 180°, flip horizontally/vertically, and reset
 - Batch export all loaded images in the background
+- Single-image export opens a Save dialog so the filename can be changed, for
+  example to `folder.jpg`
+- Remembers the last open and export folders in `~/.config/auriga/state.json`
 - Export to JPEG, PNG, WebP, TIFF, or BMP
 - JPEG quality control
 - Safe output naming: existing files are never overwritten
@@ -31,6 +34,9 @@ decoding and encoding and `kamadak-exif` for camera metadata.
    JPEG.
 2. Choose the output folder.
 3. Click **Export all**.
+
+With one image loaded, **Export all** opens a Save dialog instead of writing
+directly to the output folder, so you can rename the result to `folder.jpg`.
 
 This reproduces the GIMP workflow: scale the image to fit inside `500×500`
 (for example `500×375`), place it centered on a `500×500` white canvas, and

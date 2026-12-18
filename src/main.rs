@@ -1,4 +1,5 @@
 mod image_ops;
+mod state;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::image_ops::{ExportOptions, FillMode, Filter, ImageInfo, LoadedImage, OutputFormat};
+use crate::state::State;
 
 thread_local! {
     static CURRENT_EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
@@ -36,7 +38,12 @@ fn main() -> gtk::glib::ExitCode {
     });
     application.connect_open(|application, files, _| {
         let editor = ensure_editor(application);
-        let paths = files.iter().filter_map(|file| file.path()).collect();
+        let paths: Vec<PathBuf> = files.iter().filter_map(|file| file.path()).collect();
+        let first_dir = paths
+            .first()
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf);
+        editor.remember_open_dir(first_dir.as_deref());
         editor.add_files(paths);
         editor.window.present();
     });
@@ -79,6 +86,7 @@ struct Editor {
     status: gtk::Label,
     files: RefCell<Vec<PathBuf>>,
     output_dir: RefCell<Option<PathBuf>>,
+    state: RefCell<State>,
     current: RefCell<Option<Rc<DynamicImage>>>,
     transform: RefCell<Transform>,
     updating_dimensions: Cell<bool>,
@@ -86,6 +94,8 @@ struct Editor {
 
 impl Editor {
     fn new(application: &adw::Application) -> Rc<Self> {
+        let state = State::load();
+        let initial_output = state.last_export_dir.clone();
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Auriga")
@@ -208,7 +218,12 @@ impl Editor {
         quality_spin.set_digits(0);
         quality_spin.set_numeric(true);
         quality_spin.set_value(90.0);
-        let output_label = gtk::Label::new(Some("Not set"));
+        let output_label = gtk::Label::new(Some(
+            &initial_output
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "Not set".to_string()),
+        ));
         output_label.set_xalign(0.0);
         output_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let choose_output_button = gtk::Button::with_label("Choose…");
@@ -302,7 +317,8 @@ impl Editor {
             export_button: export_panel_button.clone(),
             status,
             files: RefCell::new(Vec::new()),
-            output_dir: RefCell::new(None),
+            output_dir: RefCell::new(initial_output),
+            state: RefCell::new(state),
             current: RefCell::new(None),
             transform: RefCell::new(Transform::default()),
             updating_dimensions: Cell::new(false),
@@ -446,8 +462,7 @@ impl Editor {
                         return;
                     };
                     if let Some(editor) = weak.upgrade() {
-                        editor.output_label.set_text(&path.display().to_string());
-                        *editor.output_dir.borrow_mut() = Some(path);
+                        editor.remember_export_dir(&path);
                         editor.status.set_text("Export folder selected");
                     }
                 },
@@ -461,6 +476,15 @@ impl Editor {
         let dialog = gtk::FileDialog::new();
         dialog.set_title("Open images");
         dialog.set_modal(true);
+        if let Some(directory) = self
+            .state
+            .borrow()
+            .last_open_dir
+            .clone()
+            .filter(|path| path.is_dir())
+        {
+            dialog.set_initial_folder(Some(&gio::File::for_path(directory)));
+        }
         let weak = Rc::downgrade(self);
         dialog.open_multiple(Some(&self.window), gio::Cancellable::NONE, move |result| {
             let Ok(files) = result else {
@@ -477,6 +501,11 @@ impl Editor {
                 }
             }
             if let Some(editor) = weak.upgrade() {
+                let first_dir = paths
+                    .first()
+                    .and_then(|path| path.parent())
+                    .map(Path::to_path_buf);
+                editor.remember_open_dir(first_dir.as_deref());
                 editor.add_files(paths);
             }
         });
@@ -486,6 +515,15 @@ impl Editor {
         let dialog = gtk::FileDialog::new();
         dialog.set_title("Open image folder");
         dialog.set_modal(true);
+        if let Some(directory) = self
+            .state
+            .borrow()
+            .last_open_dir
+            .clone()
+            .filter(|path| path.is_dir())
+        {
+            dialog.set_initial_folder(Some(&gio::File::for_path(directory)));
+        }
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
             let Ok(folder) = result else {
@@ -495,6 +533,7 @@ impl Editor {
                 return;
             };
             if let Some(editor) = weak.upgrade() {
+                editor.remember_open_dir(Some(&path));
                 let mut paths = Vec::new();
                 collect_images(&path, &mut paths);
                 paths.sort();
@@ -636,6 +675,23 @@ impl Editor {
             .set_text("Album art preset: 500×500 JPEG, fit and centered on a white canvas");
     }
 
+    fn remember_open_dir(&self, directory: Option<&Path>) {
+        let Some(directory) = directory else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        state.last_open_dir = Some(directory.to_path_buf());
+        state.save();
+    }
+
+    fn remember_export_dir(&self, directory: &Path) {
+        self.output_label.set_text(&directory.display().to_string());
+        *self.output_dir.borrow_mut() = Some(directory.to_path_buf());
+        let mut state = self.state.borrow_mut();
+        state.last_export_dir = Some(directory.to_path_buf());
+        state.save();
+    }
+
     fn on_height_changed(&self, value: f64) {
         if self.updating_dimensions.get() || !self.keep_aspect_switch.is_active() {
             return;
@@ -740,10 +796,100 @@ impl Editor {
         }
     }
 
+    fn export_single(self: &Rc<Self>, source: PathBuf) {
+        let options = self.export_options();
+        let stem = source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("image");
+        let name = format!("{stem}.{}", options.format.extension());
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Export image");
+        dialog.set_modal(true);
+        dialog.set_initial_name(Some(&name));
+        if let Some(directory) = self
+            .output_dir
+            .borrow()
+            .clone()
+            .or_else(|| self.state.borrow().last_export_dir.clone())
+            .or_else(|| self.state.borrow().last_open_dir.clone())
+            .filter(|path| path.is_dir())
+        {
+            dialog.set_initial_folder(Some(&gio::File::for_path(directory)));
+        }
+        let weak = Rc::downgrade(self);
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Ok(file) = result else {
+                return;
+            };
+            let Some(mut target) = file.path() else {
+                return;
+            };
+            let Some(editor) = weak.upgrade() else {
+                return;
+            };
+            let mut options = options;
+            let extension = target
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase);
+            match extension.as_deref().and_then(OutputFormat::from_extension) {
+                Some(format) => options.format = format,
+                None => {
+                    target.set_extension(options.format.extension());
+                }
+            }
+            if let Some(parent) = target.parent() {
+                editor.remember_export_dir(parent);
+            }
+            editor.export_one(source, target, options);
+        });
+    }
+
+    fn export_one(self: &Rc<Self>, source: PathBuf, target: PathBuf, options: ExportOptions) {
+        let (sender, receiver) = mpsc::channel::<Result<(), String>>();
+        let export_button = self.export_button.clone();
+        let status = self.status.clone();
+        export_button.set_sensitive(false);
+        status.set_text(&format!("Exporting {}…", target.display()));
+        let status_target = target.clone();
+        std::thread::spawn(move || {
+            let result = image_ops::export_image(&source, &target, &options)
+                .map_err(|error| format!("{}: {error}", source.display()));
+            let _ = sender.send(result);
+        });
+        gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+            match receiver.try_recv() {
+                Ok(Ok(())) => {
+                    export_button.set_sensitive(true);
+                    status.set_text(&format!("Exported {}", status_target.display()));
+                    gtk::glib::ControlFlow::Break
+                }
+                Ok(Err(error)) => {
+                    export_button.set_sensitive(true);
+                    status.set_text(&format!("Export failed: {error}"));
+                    gtk::glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    export_button.set_sensitive(true);
+                    status.set_text("Export failed");
+                    gtk::glib::ControlFlow::Break
+                }
+            }
+        });
+    }
+
     fn export_all(self: &Rc<Self>) {
         let files = self.files.borrow().clone();
         if files.is_empty() {
             self.show_error("Nothing to export", "Open at least one image first.");
+            return;
+        }
+        if files.len() == 1 {
+            if let Some(source) = files.into_iter().next() {
+                self.export_single(source);
+            }
             return;
         }
         let Some(output_dir) = self.output_dir.borrow().clone() else {

@@ -38,6 +38,17 @@ impl OutputFormat {
             Self::Bmp => "bmp",
         }
     }
+
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        match extension.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "png" => Some(Self::Png),
+            "webp" => Some(Self::WebP),
+            "tif" | "tiff" => Some(Self::Tiff),
+            "bmp" => Some(Self::Bmp),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +416,15 @@ mod tests {
         assert_eq!(OutputFormat::WebP.extension(), "webp");
         assert_eq!(OutputFormat::Tiff.extension(), "tiff");
         assert_eq!(OutputFormat::Bmp.extension(), "bmp");
+        assert_eq!(
+            OutputFormat::from_extension("JPG"),
+            Some(OutputFormat::Jpeg)
+        );
+        assert_eq!(
+            OutputFormat::from_extension("tif"),
+            Some(OutputFormat::Tiff)
+        );
+        assert_eq!(OutputFormat::from_extension("nope"), None);
     }
 
     #[test]
