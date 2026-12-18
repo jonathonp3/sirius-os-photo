@@ -75,11 +75,42 @@ impl Filter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillMode {
+    Stretch,
+    BlurredBackground,
+    Crop,
+    Black,
+    White,
+}
+
+impl FillMode {
+    pub const ALL: [Self; 5] = [
+        Self::Stretch,
+        Self::BlurredBackground,
+        Self::Crop,
+        Self::Black,
+        Self::White,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stretch => "Scale (stretch)",
+            Self::BlurredBackground => "Blurred background",
+            Self::Crop => "Crop to fill",
+            Self::Black => "Black background",
+            Self::White => "White background",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportOptions {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub keep_aspect: bool,
+    pub force_exact: bool,
+    pub fill_mode: FillMode,
     pub filter: Filter,
     pub rotate_90: u8,
     pub flip_h: bool,
@@ -202,6 +233,23 @@ fn resize_image(image: DynamicImage, options: &ExportOptions) -> DynamicImage {
     let filter = options.filter.image_filter();
     match (options.width, options.height) {
         (Some(width), Some(height)) if width > 0 && height > 0 => {
+            if options.force_exact {
+                return match options.fill_mode {
+                    FillMode::Stretch => image.resize_exact(width, height, filter),
+                    FillMode::BlurredBackground => blur_fill(&image, width, height, filter),
+                    FillMode::Crop => image.resize_to_fill(width, height, filter),
+                    FillMode::Black => {
+                        pad_fill(&image, width, height, filter, image::Rgba([0, 0, 0, 255]))
+                    }
+                    FillMode::White => pad_fill(
+                        &image,
+                        width,
+                        height,
+                        filter,
+                        image::Rgba([255, 255, 255, 255]),
+                    ),
+                };
+            }
             if options.keep_aspect {
                 image.resize(width, height, filter)
             } else {
@@ -222,6 +270,34 @@ fn resize_image(image: DynamicImage, options: &ExportOptions) -> DynamicImage {
         }
         _ => image,
     }
+}
+
+fn blur_fill(image: &DynamicImage, width: u32, height: u32, filter: FilterType) -> DynamicImage {
+    let small = image.thumbnail(96, 96).to_rgb8();
+    let background_source = DynamicImage::ImageRgb8(small).blur(12.0);
+    let mut background = background_source
+        .resize_to_fill(width, height, filter)
+        .to_rgba8();
+    let foreground = image.resize(width, height, filter).to_rgba8();
+    let x = (i64::from(width) - i64::from(foreground.width())) / 2;
+    let y = (i64::from(height) - i64::from(foreground.height())) / 2;
+    image::imageops::overlay(&mut background, &foreground, x, y);
+    DynamicImage::ImageRgba8(background)
+}
+
+fn pad_fill(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    filter: FilterType,
+    color: image::Rgba<u8>,
+) -> DynamicImage {
+    let mut background = image::RgbaImage::from_pixel(width, height, color);
+    let foreground = image.resize(width, height, filter).to_rgba8();
+    let x = (i64::from(width) - i64::from(foreground.width())) / 2;
+    let y = (i64::from(height) - i64::from(foreground.height())) / 2;
+    image::imageops::overlay(&mut background, &foreground, x, y);
+    DynamicImage::ImageRgba8(background)
 }
 
 fn save_image(
@@ -353,6 +429,8 @@ mod tests {
             width: Some(20),
             height: Some(20),
             keep_aspect: true,
+            force_exact: false,
+            fill_mode: FillMode::BlurredBackground,
             filter: Filter::Lanczos3,
             rotate_90: 1,
             flip_h: true,
@@ -364,6 +442,80 @@ mod tests {
         let exported = image::open(&target).unwrap();
         assert_eq!((exported.width(), exported.height()), (10, 20));
 
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn force_exact_blurred_output_is_canvas_sized() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-exact-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.png");
+        let target = directory.join("output.png");
+        image::RgbImage::from_fn(100, 50, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 4) as u8, 90])
+        })
+        .save(&source)
+        .unwrap();
+        let options = ExportOptions {
+            width: Some(64),
+            height: Some(64),
+            keep_aspect: true,
+            force_exact: true,
+            fill_mode: FillMode::BlurredBackground,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+        };
+        export_image(&source, &target, &options).unwrap();
+        let exported = image::open(&target).unwrap();
+        assert_eq!((exported.width(), exported.height()), (64, 64));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn force_exact_stretch_output_is_canvas_sized() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-stretch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.png");
+        let target = directory.join("output.png");
+        image::RgbImage::from_fn(100, 50, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 4) as u8, 90])
+        })
+        .save(&source)
+        .unwrap();
+        let options = ExportOptions {
+            width: Some(64),
+            height: Some(64),
+            keep_aspect: true,
+            force_exact: true,
+            fill_mode: FillMode::Stretch,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+        };
+        export_image(&source, &target, &options).unwrap();
+        let exported = image::open(&target).unwrap();
+        assert_eq!((exported.width(), exported.height()), (64, 64));
         let _ = std::fs::remove_dir_all(directory);
     }
 

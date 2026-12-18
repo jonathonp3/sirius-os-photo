@@ -13,7 +13,7 @@ use image::DynamicImage;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::image_ops::{ExportOptions, Filter, ImageInfo, LoadedImage, OutputFormat};
+use crate::image_ops::{ExportOptions, FillMode, Filter, ImageInfo, LoadedImage, OutputFormat};
 
 thread_local! {
     static CURRENT_EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
@@ -69,6 +69,8 @@ struct Editor {
     height_spin: gtk::SpinButton,
     resize_switch: gtk::Switch,
     keep_aspect_switch: gtk::Switch,
+    force_exact_switch: gtk::Switch,
+    fill_mode_dropdown: gtk::DropDown,
     filter_dropdown: gtk::DropDown,
     format_dropdown: gtk::DropDown,
     quality_spin: gtk::SpinButton,
@@ -149,6 +151,12 @@ impl Editor {
         let keep_aspect_switch = gtk::Switch::new();
         keep_aspect_switch.set_active(true);
         keep_aspect_switch.set_sensitive(false);
+        let force_exact_switch = gtk::Switch::new();
+        force_exact_switch.set_active(true);
+        force_exact_switch.set_sensitive(false);
+        let fill_mode_labels: Vec<&str> = FillMode::ALL.iter().map(|mode| mode.label()).collect();
+        let fill_mode_dropdown = gtk::DropDown::from_strings(&fill_mode_labels);
+        fill_mode_dropdown.set_sensitive(false);
         let filter_labels: Vec<&str> = Filter::ALL.iter().map(|filter| filter.label()).collect();
         let filter_dropdown = gtk::DropDown::from_strings(&filter_labels);
         filter_dropdown.set_selected(3);
@@ -164,8 +172,12 @@ impl Editor {
         resize_grid.attach(&height_spin, 1, 2, 1, 1);
         resize_grid.attach(&gtk::Label::new(Some("Keep aspect ratio")), 0, 3, 1, 1);
         resize_grid.attach(&keep_aspect_switch, 1, 3, 1, 1);
-        resize_grid.attach(&gtk::Label::new(Some("Resampling")), 0, 4, 1, 1);
-        resize_grid.attach(&filter_dropdown, 1, 4, 1, 1);
+        resize_grid.attach(&gtk::Label::new(Some("Force exact size")), 0, 4, 1, 1);
+        resize_grid.attach(&force_exact_switch, 1, 4, 1, 1);
+        resize_grid.attach(&gtk::Label::new(Some("Exact-size mode")), 0, 5, 1, 1);
+        resize_grid.attach(&fill_mode_dropdown, 1, 5, 1, 1);
+        resize_grid.attach(&gtk::Label::new(Some("Resampling")), 0, 6, 1, 1);
+        resize_grid.attach(&filter_dropdown, 1, 6, 1, 1);
 
         let rotate_left = gtk::Button::with_label("Rotate left");
         let rotate_right = gtk::Button::with_label("Rotate right");
@@ -276,6 +288,8 @@ impl Editor {
             height_spin,
             resize_switch,
             keep_aspect_switch,
+            force_exact_switch,
+            fill_mode_dropdown,
             filter_dropdown,
             format_dropdown,
             quality_spin,
@@ -323,12 +337,15 @@ impl Editor {
         });
 
         let weak = Rc::downgrade(&editor);
-        editor.resize_switch.connect_active_notify(move |switch| {
+        editor.resize_switch.connect_active_notify(move |_| {
             if let Some(editor) = weak.upgrade() {
-                let active = switch.is_active();
-                editor.width_spin.set_sensitive(active);
-                editor.height_spin.set_sensitive(active);
-                editor.keep_aspect_switch.set_sensitive(active);
+                editor.update_resize_controls();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.force_exact_switch.connect_active_notify(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.update_resize_controls();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -397,6 +414,8 @@ impl Editor {
                 editor.quality_spin.set_sensitive(is_jpeg);
             }
         });
+
+        editor.update_resize_controls();
 
         let weak = Rc::downgrade(&editor);
         let output_parent = window.clone();
@@ -579,6 +598,16 @@ impl Editor {
         self.updating_dimensions.set(false);
     }
 
+    fn update_resize_controls(&self) {
+        let resizing = self.resize_switch.is_active();
+        let exact = self.force_exact_switch.is_active();
+        self.width_spin.set_sensitive(resizing);
+        self.height_spin.set_sensitive(resizing);
+        self.force_exact_switch.set_sensitive(resizing);
+        self.keep_aspect_switch.set_sensitive(resizing && !exact);
+        self.fill_mode_dropdown.set_sensitive(resizing && exact);
+    }
+
     fn on_height_changed(&self, value: f64) {
         if self.updating_dimensions.get() || !self.keep_aspect_switch.is_active() {
             return;
@@ -658,16 +687,22 @@ impl Editor {
             .get(self.format_dropdown.selected() as usize)
             .copied()
             .unwrap_or(OutputFormat::Jpeg);
+        let transform = *self.transform.borrow();
+        let resizing = self.resize_switch.is_active();
         let filter = Filter::ALL
             .get(self.filter_dropdown.selected() as usize)
             .copied()
             .unwrap_or(Filter::Lanczos3);
-        let transform = *self.transform.borrow();
-        let resizing = self.resize_switch.is_active();
+        let fill_mode = FillMode::ALL
+            .get(self.fill_mode_dropdown.selected() as usize)
+            .copied()
+            .unwrap_or(FillMode::Stretch);
         ExportOptions {
             width: resizing.then(|| self.width_spin.value().round().max(1.0) as u32),
             height: resizing.then(|| self.height_spin.value().round().max(1.0) as u32),
             keep_aspect: self.keep_aspect_switch.is_active(),
+            force_exact: resizing && self.force_exact_switch.is_active(),
+            fill_mode,
             filter,
             rotate_90: transform.rotate_90,
             flip_h: transform.flip_h,

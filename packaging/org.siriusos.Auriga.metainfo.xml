@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.1.1" date="2026-12-18">
+      <description><p>Adds forced exact-size resizing for album art and other fixed canvases. Scale (stretch) is the default and produces the exact requested dimensions without blur; crop, blurred-background, black, and white modes are also available.</p></description>
+    </release>
     <release version="0.1.0" date="2026-12-18">
       <description><p>Initial release with image preview, metadata inspection, resizing, rotation and flips, batch format conversion, and safe output naming.</p></description>
     </release>
