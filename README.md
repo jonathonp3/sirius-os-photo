@@ -29,6 +29,8 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Recent files and folders in the **Recent** menu
 - Drag and drop images or folders onto the window
 - Preserve EXIF metadata or strip it; optionally remove GPS location
+- Settings window with persistent export defaults, theme, and fullscreen behavior
+- About dialog with version and project information
 - Export to JPEG, PNG, WebP, TIFF, or BMP
 - JPEG quality control
 - Safe output naming: existing files are never overwritten
@@ -56,6 +58,21 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - BMP output cannot carry EXIF metadata.
 - Embedded RGB ICC profiles are converted to sRGB on load.
 - HEIC/HEIF and AVIF images are decoded to sRGB.
+
+## Settings and About
+
+Open the header menu to reach **Settings** and **About Auriga**.
+
+Settings persist in `~/.config/auriga/state.json` and include:
+
+- Default export format
+- Default JPEG quality
+- Default resampling filter
+- Default exact-size mode
+- Preserve EXIF metadata default
+- Remove GPS location default
+- Theme: System / Light / Dark
+- Hide panels when entering fullscreen
 
 ## Making 500×500 album art
 

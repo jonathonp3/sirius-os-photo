@@ -20,7 +20,7 @@ use libadwaita::prelude::*;
 use crate::image_ops::{
     CropRect, ExportOptions, FillMode, Filter, ImageInfo, LoadedImage, OutputFormat,
 };
-use crate::state::State;
+use crate::state::{AppSettings, State};
 
 thread_local! {
     static CURRENT_EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
@@ -100,6 +100,7 @@ struct Editor {
     picture: gtk::Picture,
     zoom: RefCell<ZoomMode>,
     zoom_label: gtk::Label,
+    settings_window: RefCell<Option<adw::Window>>,
     crop_switch: gtk::Switch,
     crop_x_spin: gtk::SpinButton,
     crop_y_spin: gtk::SpinButton,
@@ -139,7 +140,9 @@ struct Editor {
 impl Editor {
     fn new(application: &adw::Application) -> Rc<Self> {
         let state = State::load();
+        let defaults = state.settings.clone();
         let initial_output = state.last_export_dir.clone();
+        apply_theme(&defaults.theme);
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Auriga")
@@ -180,6 +183,21 @@ impl Editor {
         recent_button.set_label("Recent");
         recent_button.set_tooltip_text(Some("Recent files and folders"));
         recent_button.set_popover(Some(&recent_popover));
+        let menu_popover = gtk::Popover::new();
+        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        menu_box.set_margin_top(8);
+        menu_box.set_margin_bottom(8);
+        menu_box.set_margin_start(8);
+        menu_box.set_margin_end(8);
+        let settings_menu_button = gtk::Button::with_label("Settings");
+        let about_menu_button = gtk::Button::with_label("About Auriga");
+        menu_box.append(&settings_menu_button);
+        menu_box.append(&about_menu_button);
+        menu_popover.set_child(Some(&menu_box));
+        let menu_button = gtk::MenuButton::new();
+        menu_button.set_icon_name("open-menu-symbolic");
+        menu_button.set_tooltip_text(Some("Settings and About"));
+        menu_button.set_popover(Some(&menu_popover));
         header.pack_start(&open_button);
         header.pack_start(&open_folder_button);
         header.pack_start(&previous_button);
@@ -188,6 +206,7 @@ impl Editor {
         header.pack_end(&export_button);
         header.pack_end(&hide_panels_button);
         header.pack_end(&fullscreen_button);
+        header.pack_end(&menu_button);
 
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
@@ -329,13 +348,19 @@ impl Editor {
             .map(|format| format.label())
             .collect();
         let format_dropdown = gtk::DropDown::from_strings(&format_labels);
+        format_dropdown.set_selected(defaults.default_format);
         let quality_spin = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
         quality_spin.set_digits(0);
         quality_spin.set_numeric(true);
-        quality_spin.set_value(90.0);
+        quality_spin.set_value(f64::from(defaults.default_quality));
+        quality_spin.set_sensitive(defaults.default_format == OutputFormat::Jpeg as u32);
         let preserve_metadata_switch = gtk::Switch::new();
-        preserve_metadata_switch.set_active(true);
+        preserve_metadata_switch.set_active(defaults.preserve_metadata);
         let remove_gps_switch = gtk::Switch::new();
+        remove_gps_switch.set_active(defaults.remove_gps);
+        remove_gps_switch.set_sensitive(defaults.preserve_metadata);
+        filter_dropdown.set_selected(defaults.default_filter);
+        fill_mode_dropdown.set_selected(defaults.default_fill_mode);
         let output_label = gtk::Label::new(Some(
             &initial_output
                 .as_ref()
@@ -452,6 +477,7 @@ impl Editor {
             picture,
             zoom: RefCell::new(ZoomMode::Fit),
             zoom_label,
+            settings_window: RefCell::new(None),
             crop_switch,
             crop_x_spin,
             crop_y_spin,
@@ -514,6 +540,22 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
+        let settings_menu_popover = menu_popover.clone();
+        settings_menu_button.connect_clicked(move |_| {
+            settings_menu_popover.popdown();
+            if let Some(editor) = weak.upgrade() {
+                editor.show_settings();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        let about_menu_popover = menu_popover.clone();
+        about_menu_button.connect_clicked(move |_| {
+            about_menu_popover.popdown();
+            if let Some(editor) = weak.upgrade() {
+                editor.show_about();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
         previous_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.select_relative(-1);
@@ -568,9 +610,10 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
-        editor.window.connect_fullscreened_notify(move |_| {
+        editor.window.connect_fullscreened_notify(move |window| {
             if let Some(editor) = weak.upgrade() {
-                editor.show_panels(true);
+                let hide = editor.state.borrow().settings.hide_panels_on_fullscreen;
+                editor.show_panels(!(hide && window.is_fullscreen()));
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -1677,6 +1720,230 @@ impl Editor {
         dialog.present(Some(&self.window));
     }
 
+    fn update_settings(&self, update: impl FnOnce(&mut AppSettings)) {
+        let mut state = self.state.borrow_mut();
+        update(&mut state.settings);
+        state.save();
+    }
+
+    fn show_settings(self: &Rc<Self>) {
+        if let Some(window) = self.settings_window.borrow().as_ref() {
+            window.present();
+            return;
+        }
+        let settings = self.state.borrow().settings.clone();
+        let window = adw::Window::builder()
+            .transient_for(&self.window)
+            .title("Settings")
+            .default_width(560)
+            .default_height(680)
+            .build();
+        let header = adw::HeaderBar::new();
+        let title = gtk::Label::new(Some("Settings"));
+        title.add_css_class("title");
+        header.set_title_widget(Some(&title));
+        let page = adw::PreferencesPage::new();
+
+        let export_group = adw::PreferencesGroup::new();
+        export_group.set_title("Export defaults");
+
+        let format_labels: Vec<&str> = OutputFormat::ALL
+            .iter()
+            .map(|format| format.label())
+            .collect();
+        let format_dropdown = gtk::DropDown::from_strings(&format_labels);
+        format_dropdown.set_selected(settings.default_format);
+        format_dropdown.set_valign(gtk::Align::Center);
+        let format_row = adw::ActionRow::new();
+        format_row.set_title("Default format");
+        format_row.add_suffix(&format_dropdown);
+        export_group.add(&format_row);
+
+        let quality_spin = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
+        quality_spin.set_digits(0);
+        quality_spin.set_numeric(true);
+        quality_spin.set_value(f64::from(settings.default_quality));
+        quality_spin.set_valign(gtk::Align::Center);
+        let quality_row = adw::ActionRow::new();
+        quality_row.set_title("Default JPEG quality");
+        quality_row.add_suffix(&quality_spin);
+        export_group.add(&quality_row);
+
+        let filter_labels: Vec<&str> = Filter::ALL.iter().map(|filter| filter.label()).collect();
+        let filter_dropdown = gtk::DropDown::from_strings(&filter_labels);
+        filter_dropdown.set_selected(settings.default_filter);
+        filter_dropdown.set_valign(gtk::Align::Center);
+        let filter_row = adw::ActionRow::new();
+        filter_row.set_title("Default resampling filter");
+        filter_row.add_suffix(&filter_dropdown);
+        export_group.add(&filter_row);
+
+        let fill_labels: Vec<&str> = FillMode::ALL.iter().map(|mode| mode.label()).collect();
+        let fill_dropdown = gtk::DropDown::from_strings(&fill_labels);
+        fill_dropdown.set_selected(settings.default_fill_mode);
+        fill_dropdown.set_valign(gtk::Align::Center);
+        let fill_row = adw::ActionRow::new();
+        fill_row.set_title("Default exact-size mode");
+        fill_row.add_suffix(&fill_dropdown);
+        export_group.add(&fill_row);
+
+        let preserve_row = adw::SwitchRow::new();
+        preserve_row.set_title("Preserve EXIF metadata");
+        preserve_row.set_active(settings.preserve_metadata);
+        export_group.add(&preserve_row);
+
+        let remove_gps_row = adw::SwitchRow::new();
+        remove_gps_row.set_title("Remove GPS location");
+        remove_gps_row.set_active(settings.remove_gps);
+        remove_gps_row.set_sensitive(settings.preserve_metadata);
+        export_group.add(&remove_gps_row);
+        page.add(&export_group);
+
+        let appearance_group = adw::PreferencesGroup::new();
+        appearance_group.set_title("Appearance");
+        let theme_dropdown = gtk::DropDown::from_strings(&["System", "Light", "Dark"]);
+        theme_dropdown.set_selected(match settings.theme.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        });
+        theme_dropdown.set_valign(gtk::Align::Center);
+        let theme_row = adw::ActionRow::new();
+        theme_row.set_title("Window theme");
+        theme_row.add_suffix(&theme_dropdown);
+        appearance_group.add(&theme_row);
+        page.add(&appearance_group);
+
+        let viewer_group = adw::PreferencesGroup::new();
+        viewer_group.set_title("Viewer");
+        let hide_fullscreen_row = adw::SwitchRow::new();
+        hide_fullscreen_row.set_title("Hide panels on fullscreen");
+        hide_fullscreen_row.set_active(settings.hide_panels_on_fullscreen);
+        viewer_group.add(&hide_fullscreen_row);
+        page.add(&viewer_group);
+
+        let about_group = adw::PreferencesGroup::new();
+        about_group.set_title("About");
+        let about_row = adw::ActionRow::new();
+        about_row.set_title("Auriga");
+        about_row.set_subtitle(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+        let about_button = gtk::Button::with_label("About…");
+        about_button.set_valign(gtk::Align::Center);
+        about_row.add_suffix(&about_button);
+        about_group.add(&about_row);
+        page.add(&about_group);
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&page));
+        window.set_content(Some(&toolbar));
+
+        let weak = Rc::downgrade(self);
+        format_dropdown.connect_selected_notify(move |dropdown| {
+            if let Some(editor) = weak.upgrade() {
+                let index = dropdown.selected();
+                editor.update_settings(|settings| settings.default_format = index);
+                editor.format_dropdown.set_selected(index);
+                editor
+                    .quality_spin
+                    .set_sensitive(index == OutputFormat::Jpeg as u32);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        quality_spin.connect_value_changed(move |spin| {
+            if let Some(editor) = weak.upgrade() {
+                let quality = spin.value().round().clamp(1.0, 100.0) as u8;
+                editor.update_settings(|settings| settings.default_quality = quality);
+                editor.quality_spin.set_value(f64::from(quality));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        filter_dropdown.connect_selected_notify(move |dropdown| {
+            if let Some(editor) = weak.upgrade() {
+                let index = dropdown.selected();
+                editor.update_settings(|settings| settings.default_filter = index);
+                editor.filter_dropdown.set_selected(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        fill_dropdown.connect_selected_notify(move |dropdown| {
+            if let Some(editor) = weak.upgrade() {
+                let index = dropdown.selected();
+                editor.update_settings(|settings| settings.default_fill_mode = index);
+                editor.fill_mode_dropdown.set_selected(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let gps_row = remove_gps_row.clone();
+        preserve_row.connect_active_notify(move |row| {
+            if let Some(editor) = weak.upgrade() {
+                let active = row.is_active();
+                editor.update_settings(|settings| settings.preserve_metadata = active);
+                editor.preserve_metadata_switch.set_active(active);
+                gps_row.set_sensitive(active);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        remove_gps_row.connect_active_notify(move |row| {
+            if let Some(editor) = weak.upgrade() {
+                let active = row.is_active();
+                editor.update_settings(|settings| settings.remove_gps = active);
+                editor.remove_gps_switch.set_active(active);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        theme_dropdown.connect_selected_notify(move |dropdown| {
+            if let Some(editor) = weak.upgrade() {
+                let theme = match dropdown.selected() {
+                    1 => "light",
+                    2 => "dark",
+                    _ => "system",
+                };
+                editor.update_settings(|settings| settings.theme = theme.to_string());
+                apply_theme(theme);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        hide_fullscreen_row.connect_active_notify(move |row| {
+            if let Some(editor) = weak.upgrade() {
+                let active = row.is_active();
+                editor.update_settings(|settings| {
+                    settings.hide_panels_on_fullscreen = active;
+                });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        about_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.show_about();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                *editor.settings_window.borrow_mut() = None;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+
+        self.settings_window.replace(Some(window.clone()));
+        window.present();
+    }
+
+    fn show_about(&self) {
+        let dialog = gtk::AboutDialog::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .program_name("Auriga")
+            .version(env!("CARGO_PKG_VERSION"))
+            .comments("Native photo resizer, converter, and viewer for Sirius OS\nGTK 4 · libadwaita · Rust")
+            .logo_icon_name("accessories-text-editor")
+            .website("https://github.com/jonathonp3/sirius-os-photo")
+            .license_type(gtk::License::MitX11)
+            .build();
+        dialog.present();
+    }
+
     fn show_supported_formats(&self) {
         let dialog = adw::AlertDialog::builder()
             .heading("Supported formats")
@@ -1700,6 +1967,15 @@ fn section_heading(text: &str) -> gtk::Label {
     heading.add_css_class("heading");
     heading.set_margin_top(4);
     heading
+}
+
+fn apply_theme(theme: &str) {
+    let scheme = match theme {
+        "light" => adw::ColorScheme::ForceLight,
+        "dark" => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::Default,
+    };
+    adw::StyleManager::default().set_color_scheme(scheme);
 }
 
 fn dimension_spin() -> gtk::SpinButton {

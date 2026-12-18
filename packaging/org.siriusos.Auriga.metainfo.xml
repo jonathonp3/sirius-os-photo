@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.2.1" date="2026-12-18">
+      <description><p>Adds a Settings window with persistent export defaults, theme selection, fullscreen panel behavior, and an About dialog under the header menu.</p></description>
+    </release>
     <release version="0.2.0" date="2026-12-18">
       <description><p>Adds EXIF preservation and GPS stripping, ICC-to-sRGB color handling, batch export progress and cancellation, previous/next navigation with Fit/100% and Ctrl+scroll zoom, drag-and-drop, recent files and folders, and a pixel crop tool.</p></description>
     </release>
