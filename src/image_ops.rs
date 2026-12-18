@@ -5,7 +5,13 @@ use std::path::{Path, PathBuf};
 use exif::{In, Reader as ExifReader, Tag};
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader};
+use image::{
+    DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage,
+};
+use little_exif::exif_tag::ExifTag;
+use little_exif::ifd::ExifTagGroup;
+use little_exif::metadata::Metadata;
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -95,6 +101,14 @@ pub enum FillMode {
     White,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 impl FillMode {
     pub const ALL: [Self; 5] = [
         Self::Stretch,
@@ -128,6 +142,9 @@ pub struct ExportOptions {
     pub flip_v: bool,
     pub format: OutputFormat,
     pub quality: u8,
+    pub preserve_metadata: bool,
+    pub remove_gps: bool,
+    pub crop: Option<CropRect>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +154,7 @@ pub struct ImageInfo {
     pub height: u32,
     pub color: String,
     pub bits_per_pixel: u32,
+    pub color_profile: Option<String>,
     pub file_size: u64,
     pub exif: Vec<(String, String)>,
 }
@@ -159,11 +177,15 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         .map(format_label)
         .unwrap_or("Unknown")
         .to_string();
-    let mut image = reader
-        .decode()
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|error| format!("could not create a decoder for {}: {error}", path.display()))?;
+    let icc_profile = decoder.icc_profile().ok().flatten();
+    let mut image = DynamicImage::from_decoder(decoder)
         .map_err(|error| format!("could not decode {}: {error}", path.display()))?;
     let orientation = read_orientation(path);
     image.apply_orientation(orientation);
+    let (image, color_profile) = apply_embedded_profile(image, icc_profile);
     let color = image.color();
     let file_size = std::fs::metadata(path)
         .map(|metadata| metadata.len())
@@ -174,6 +196,7 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         height: image.height(),
         color: format!("{color:?}"),
         bits_per_pixel: u32::from(color.bytes_per_pixel()) * 8,
+        color_profile,
         file_size,
         exif: read_exif(path),
     };
@@ -214,10 +237,76 @@ fn load_heif_image(path: &Path) -> Result<LoadedImage, String> {
             height,
             color: "Rgba8 (sRGB)".to_string(),
             bits_per_pixel: 32,
+            color_profile: Some("decoded to sRGB".to_string()),
             file_size,
             exif: Vec::new(),
         },
     })
+}
+
+fn apply_embedded_profile(
+    image: DynamicImage,
+    icc_profile: Option<Vec<u8>>,
+) -> (DynamicImage, Option<String>) {
+    let Some(icc_profile) = icc_profile.filter(|profile| !profile.is_empty()) else {
+        return (image, None);
+    };
+    match convert_icc_to_srgb(&image, &icc_profile) {
+        Ok(converted) => (
+            converted,
+            Some("converted from embedded ICC profile to sRGB".to_string()),
+        ),
+        Err(error) => (
+            image,
+            Some(format!(
+                "embedded ICC profile could not be converted ({error}); assuming sRGB"
+            )),
+        ),
+    }
+}
+
+fn convert_icc_to_srgb(image: &DynamicImage, icc_profile: &[u8]) -> Result<DynamicImage, String> {
+    let source = ColorProfile::new_from_slice(icc_profile)
+        .map_err(|error| format!("invalid ICC profile: {error}"))?;
+    if source.color_space != DataColorSpace::Rgb {
+        return Err("unsupported non-RGB ICC color space".to_string());
+    }
+    let destination = ColorProfile::new_srgb();
+    let has_alpha = image.color().has_alpha();
+    let (source_layout, destination_layout) = if has_alpha {
+        (Layout::Rgba, Layout::Rgba)
+    } else {
+        (Layout::Rgb, Layout::Rgb)
+    };
+    let transform = source
+        .create_transform_8bit(
+            source_layout,
+            &destination,
+            destination_layout,
+            TransformOptions::default(),
+        )
+        .map_err(|error| format!("could not build color transform: {error}"))?;
+    if has_alpha {
+        let source_pixels = image.to_rgba8();
+        let (width, height) = source_pixels.dimensions();
+        let mut destination_pixels = vec![0u8; source_pixels.as_raw().len()];
+        transform
+            .transform(source_pixels.as_raw(), &mut destination_pixels)
+            .map_err(|error| format!("could not convert colors: {error}"))?;
+        let converted = RgbaImage::from_raw(width, height, destination_pixels)
+            .ok_or_else(|| "converted image has invalid dimensions".to_string())?;
+        Ok(DynamicImage::ImageRgba8(converted))
+    } else {
+        let source_pixels = image.to_rgb8();
+        let (width, height) = source_pixels.dimensions();
+        let mut destination_pixels = vec![0u8; source_pixels.as_raw().len()];
+        transform
+            .transform(source_pixels.as_raw(), &mut destination_pixels)
+            .map_err(|error| format!("could not convert colors: {error}"))?;
+        let converted = RgbImage::from_raw(width, height, destination_pixels)
+            .ok_or_else(|| "converted image has invalid dimensions".to_string())?;
+        Ok(DynamicImage::ImageRgb8(converted))
+    }
 }
 
 fn is_heif_path(path: &Path) -> bool {
@@ -243,10 +332,19 @@ pub fn export_image(source: &Path, target: &Path, options: &ExportOptions) -> Re
     if options.flip_v {
         image = image.flipv();
     }
+    if let Some(crop) = options.crop {
+        image = apply_crop(&image, crop);
+    }
     image = resize_image(image, options);
 
     let temp = temp_path(target);
     let result = save_image(&image, &temp, options.format, options.quality);
+    if result.is_ok() && options.preserve_metadata && supports_metadata_output(options.format) {
+        if let Err(error) = preserve_exif(source, &temp, options.remove_gps) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+    }
     match result {
         Ok(()) => {
             std::fs::rename(&temp, target).map_err(|error| {
@@ -293,6 +391,17 @@ pub fn output_path(source: &Path, directory: &Path, format: OutputFormat) -> Pat
         .and_then(|stem| stem.to_str())
         .unwrap_or("image");
     unique_path(directory, &format!("{stem}.{}", format.extension()))
+}
+
+pub fn apply_crop(image: &DynamicImage, crop: CropRect) -> DynamicImage {
+    if crop.width == 0 || crop.height == 0 {
+        return image.clone();
+    }
+    let x = crop.x.min(image.width().saturating_sub(1));
+    let y = crop.y.min(image.height().saturating_sub(1));
+    let width = crop.width.min(image.width() - x).max(1);
+    let height = crop.height.min(image.height() - y).max(1);
+    image.crop_imm(x, y, width, height)
 }
 
 fn resize_image(image: DynamicImage, options: &ExportOptions) -> DynamicImage {
@@ -402,7 +511,59 @@ fn temp_path(target: &Path) -> PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("image");
-    target.with_file_name(format!(".{name}.auriga-tmp-{}", std::process::id()))
+    let extension = target
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("img");
+    let stem = target
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(name);
+    target.with_file_name(format!(
+        ".{stem}.auriga-tmp-{}.{extension}",
+        std::process::id()
+    ))
+}
+
+fn supports_metadata_output(format: OutputFormat) -> bool {
+    !matches!(format, OutputFormat::Bmp)
+}
+
+fn preserve_exif(source: &Path, target: &Path, remove_gps: bool) -> Result<(), String> {
+    let mut metadata = match Metadata::new_from_path(source) {
+        Ok(metadata) => metadata,
+        Err(_) => return Ok(()),
+    };
+    if metadata
+        .get_ifds()
+        .iter()
+        .all(|ifd| ifd.get_tags().is_empty())
+    {
+        return Ok(());
+    }
+    metadata.set_tag(ExifTag::Orientation(vec![1]));
+    if remove_gps {
+        remove_gps_tags(&mut metadata);
+    }
+    metadata.write_to_file(target).map_err(|error| {
+        format!(
+            "could not preserve metadata on {}: {error}",
+            target.display()
+        )
+    })
+}
+
+fn remove_gps_tags(metadata: &mut Metadata) {
+    let gps_tags: Vec<u16> = metadata
+        .get_ifds()
+        .iter()
+        .filter(|ifd| ifd.get_ifd_type() == ExifTagGroup::GPS)
+        .flat_map(|ifd| ifd.get_tags().iter().map(ExifTag::as_u16))
+        .collect();
+    for tag in gps_tags {
+        metadata.remove_tag_by_hex_group(tag, ExifTagGroup::GPS);
+    }
+    metadata.remove_tag_by_hex_group(0x8825, ExifTagGroup::GENERIC);
 }
 
 fn read_orientation(path: &Path) -> Orientation {
@@ -512,6 +673,9 @@ mod tests {
             flip_v: false,
             format: OutputFormat::WebP,
             quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: None,
         };
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap();
@@ -550,6 +714,9 @@ mod tests {
             flip_v: false,
             format: OutputFormat::Png,
             quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: None,
         };
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap();
@@ -587,6 +754,9 @@ mod tests {
             flip_v: false,
             format: OutputFormat::Png,
             quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: None,
         };
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap();
@@ -622,6 +792,9 @@ mod tests {
             flip_v: false,
             format: OutputFormat::Png,
             quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: None,
         };
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap().to_rgb8();
@@ -646,6 +819,120 @@ mod tests {
             unique_path(&directory, "photo.jpg"),
             directory.join("photo-2.jpg")
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn preserves_exif_and_resets_orientation() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-exif-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.jpg");
+        let target = directory.join("output.png");
+        image::RgbImage::from_pixel(80, 40, image::Rgb([10, 20, 30]))
+            .save(&source)
+            .unwrap();
+        let mut metadata = Metadata::new();
+        metadata.set_tag(ExifTag::ImageDescription(
+            "Auriga metadata test".to_string(),
+        ));
+        metadata.set_tag(ExifTag::Orientation(vec![6]));
+        metadata.write_to_file(&source).unwrap();
+
+        let options = ExportOptions {
+            width: None,
+            height: None,
+            keep_aspect: true,
+            force_exact: false,
+            fill_mode: FillMode::Stretch,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+            preserve_metadata: true,
+            remove_gps: false,
+            crop: None,
+        };
+        export_image(&source, &target, &options).unwrap();
+        let metadata = Metadata::new_from_path(&target).unwrap();
+        let tags: Vec<&ExifTag> = metadata
+            .get_ifds()
+            .iter()
+            .flat_map(|ifd| ifd.get_tags().iter())
+            .collect();
+        assert!(tags.iter().any(|tag| {
+            matches!(tag, ExifTag::ImageDescription(value) if value == "Auriga metadata test")
+        }));
+        assert!(
+            tags.iter()
+                .any(|tag| { matches!(tag, ExifTag::Orientation(value) if value == &vec![1]) })
+        );
+
+        let stripped = directory.join("stripped.png");
+        let options = ExportOptions {
+            preserve_metadata: false,
+            ..options
+        };
+        export_image(&source, &stripped, &options).unwrap();
+        if let Ok(stripped_metadata) = Metadata::new_from_path(&stripped) {
+            assert!(
+                stripped_metadata
+                    .get_ifds()
+                    .iter()
+                    .all(|ifd| ifd.get_tags().is_empty())
+            );
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn crop_limits_output_dimensions() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-crop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.png");
+        let target = directory.join("cropped.png");
+        image::RgbImage::from_pixel(100, 50, image::Rgb([30, 60, 90]))
+            .save(&source)
+            .unwrap();
+        let options = ExportOptions {
+            width: None,
+            height: None,
+            keep_aspect: true,
+            force_exact: false,
+            fill_mode: FillMode::Stretch,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: Some(CropRect {
+                x: 10,
+                y: 5,
+                width: 40,
+                height: 20,
+            }),
+        };
+        export_image(&source, &target, &options).unwrap();
+        let exported = image::open(&target).unwrap();
+        assert_eq!((exported.width(), exported.height()), (40, 20));
         let _ = std::fs::remove_dir_all(directory);
     }
 }

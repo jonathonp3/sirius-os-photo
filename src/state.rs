@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     pub last_open_dir: Option<PathBuf>,
     pub last_export_dir: Option<PathBuf>,
+    pub recent_files: Vec<PathBuf>,
+    pub recent_folders: Vec<PathBuf>,
 }
 
 impl State {
@@ -47,10 +49,14 @@ mod tests {
         let state = State {
             last_open_dir: Some(PathBuf::from("/tmp/photos")),
             last_export_dir: Some(PathBuf::from("/tmp/export")),
+            recent_files: vec![PathBuf::from("/tmp/photos/a.jpg")],
+            recent_folders: vec![PathBuf::from("/tmp/photos")],
         };
         let text = serde_json::to_string(&state).unwrap();
         let parsed: State = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.last_open_dir, state.last_open_dir);
         assert_eq!(parsed.last_export_dir, state.last_export_dir);
+        assert_eq!(parsed.recent_files, state.recent_files);
+        assert_eq!(parsed.recent_folders, state.recent_folders);
     }
 }

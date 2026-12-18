@@ -1,8 +1,8 @@
 # Sirius OS Photo — Auriga
 
-**Auriga** is the native photo utility for Sirius OS. It previews photos,
-shows image and EXIF metadata, resizes and transforms images, and converts
-batches to common output formats.
+**Auriga** is the native photo utility for Sirius OS. It previews and crops
+photos, shows image and EXIF metadata, resizes and transforms images, and
+converts batches to common output formats.
 
 Auriga is a Rust GTK4 and libadwaita application, using the `image` crate for
 decoding and encoding and `kamadak-exif` for camera metadata.
@@ -14,21 +14,28 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Preview the selected image with transparency support
 - Show format, dimensions, color type, bits per pixel, file size, and EXIF
   fields such as camera, lens, date, exposure, aperture, ISO, and focal length
+- Convert embedded RGB ICC profiles to sRGB for consistent display and export
 - Resize to explicit dimensions with optional aspect-ratio preservation
 - Force exact output dimensions for album art with Scale (stretch), crop,
   blurred background, black, or white fill modes
 - Choose Nearest, Triangle, Catmull-Rom, or Lanczos3 resampling
 - Rotate 90° left/right or 180°, flip horizontally/vertically, and reset
+- Crop by pixel coordinates, with live preview and reset
 - Batch export all loaded images in the background
+- Batch progress bar and Cancel button
 - Single-image export opens a Save dialog so the filename can be changed, for
   example to `folder.jpg`
 - Remembers the last open and export folders in `~/.config/auriga/state.json`
+- Recent files and folders in the **Recent** menu
+- Drag and drop images or folders onto the window
+- Preserve EXIF metadata or strip it; optionally remove GPS location
 - Export to JPEG, PNG, WebP, TIFF, or BMP
 - JPEG quality control
 - Safe output naming: existing files are never overwritten
 - EXIF orientation is applied when opening an image
 - Hide all panels for a clean picture-only view
 - Fullscreen mode with F11 and Escape
+- Previous/next image navigation, Fit/100% zoom, and Ctrl+scroll zoom
 
 ## Viewer mode
 
@@ -37,6 +44,18 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Double-click the photo to hide or restore panels.
 - **Fullscreen** or `F11` toggles fullscreen.
 - `Escape` leaves fullscreen, or restores hidden panels when not fullscreen.
+- **Left/Right** navigate between images while panels are hidden or in
+  fullscreen. Header arrow buttons work at any time.
+- **Fit** and **100%** buttons change zoom; **Ctrl+scroll** zooms in or out.
+
+## Metadata and color
+
+- **Preserve EXIF metadata** is enabled by default. JPEG, PNG, WebP, and TIFF
+  outputs can carry EXIF metadata.
+- **Remove GPS location** strips GPS EXIF fields from the exported file.
+- BMP output cannot carry EXIF metadata.
+- Embedded RGB ICC profiles are converted to sRGB on load.
+- HEIC/HEIF and AVIF images are decoded to sRGB.
 
 ## Making 500×500 album art
 
@@ -114,10 +133,10 @@ SHA-256 checksum.
 
 ## Current limitations
 
-- Metadata is read-only. Exporting currently writes image data without
-  preserving EXIF, XMP, or IPTC metadata.
+- EXIF metadata is preserved for JPEG, PNG, WebP, and TIFF; XMP and IPTC are
+  not preserved yet. BMP cannot carry EXIF.
+- Non-RGB ICC profiles are left unchanged with a warning in the metadata
+  panel.
 - WebP output uses the Rust `image` crate's lossless encoder.
-- Batch export reports results in the status bar; a progress bar and cancel
-  button are not implemented yet.
-- Preview zoom/pan and destructive editing tools such as crop, watermark, and
-  color adjustments are planned.
+- Crop uses pixel coordinate fields rather than an interactive drag-selection.
+- Watermark and color-adjustment tools are planned.

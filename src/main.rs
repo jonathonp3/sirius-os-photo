@@ -4,17 +4,22 @@ mod state;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk4::gio;
+use gtk4::glib::prelude::*;
 use gtk4::prelude::*;
 use image::DynamicImage;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::image_ops::{ExportOptions, FillMode, Filter, ImageInfo, LoadedImage, OutputFormat};
+use crate::image_ops::{
+    CropRect, ExportOptions, FillMode, Filter, ImageInfo, LoadedImage, OutputFormat,
+};
 use crate::state::State;
 
 thread_local! {
@@ -44,6 +49,7 @@ fn main() -> gtk::glib::ExitCode {
             .and_then(|path| path.parent())
             .map(Path::to_path_buf);
         editor.remember_open_dir(first_dir.as_deref());
+        editor.record_recent_files(&paths);
         editor.add_files(paths);
         editor.window.present();
     });
@@ -67,6 +73,22 @@ struct Transform {
     flip_v: bool,
 }
 
+enum BatchEvent {
+    Item {
+        success: bool,
+        error: Option<String>,
+    },
+    Done {
+        cancelled: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ZoomMode {
+    Fit,
+    Percent(f64),
+}
+
 struct Editor {
     window: adw::ApplicationWindow,
     header_bar: adw::HeaderBar,
@@ -76,6 +98,13 @@ struct Editor {
     right_separator: gtk::Separator,
     list: gtk::ListBox,
     picture: gtk::Picture,
+    zoom: RefCell<ZoomMode>,
+    zoom_label: gtk::Label,
+    crop_switch: gtk::Switch,
+    crop_x_spin: gtk::SpinButton,
+    crop_y_spin: gtk::SpinButton,
+    crop_width_spin: gtk::SpinButton,
+    crop_height_spin: gtk::SpinButton,
     metadata_label: gtk::Label,
     width_spin: gtk::SpinButton,
     height_spin: gtk::SpinButton,
@@ -86,16 +115,25 @@ struct Editor {
     filter_dropdown: gtk::DropDown,
     format_dropdown: gtk::DropDown,
     quality_spin: gtk::SpinButton,
+    preserve_metadata_switch: gtk::Switch,
+    remove_gps_switch: gtk::Switch,
     output_label: gtk::Label,
     export_button: gtk::Button,
+    header_export_button: gtk::Button,
+    recent_box: gtk::Box,
+    recent_popover: gtk::Popover,
+    export_progress: gtk::ProgressBar,
+    cancel_button: gtk::Button,
     status: gtk::Label,
     panels_hidden: Cell<bool>,
     files: RefCell<Vec<PathBuf>>,
     output_dir: RefCell<Option<PathBuf>>,
     state: RefCell<State>,
+    cancel_flag: RefCell<Option<Arc<AtomicBool>>>,
     current: RefCell<Option<Rc<DynamicImage>>>,
     transform: RefCell<Transform>,
     updating_dimensions: Cell<bool>,
+    updating_crop: Cell<bool>,
 }
 
 impl Editor {
@@ -127,8 +165,26 @@ impl Editor {
         fullscreen_button.set_tooltip_text(Some(
             "Toggle fullscreen (F11). Press F10 or H to hide or show panels.",
         ));
+        let previous_button = gtk::Button::from_icon_name("go-previous-symbolic");
+        previous_button.set_tooltip_text(Some("Previous image (Left)"));
+        let next_button = gtk::Button::from_icon_name("go-next-symbolic");
+        next_button.set_tooltip_text(Some("Next image (Right)"));
+        let recent_popover = gtk::Popover::new();
+        let recent_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        recent_box.set_margin_top(8);
+        recent_box.set_margin_bottom(8);
+        recent_box.set_margin_start(8);
+        recent_box.set_margin_end(8);
+        recent_popover.set_child(Some(&recent_box));
+        let recent_button = gtk::MenuButton::new();
+        recent_button.set_label("Recent");
+        recent_button.set_tooltip_text(Some("Recent files and folders"));
+        recent_button.set_popover(Some(&recent_popover));
         header.pack_start(&open_button);
         header.pack_start(&open_folder_button);
+        header.pack_start(&previous_button);
+        header.pack_start(&next_button);
+        header.pack_start(&recent_button);
         header.pack_end(&export_button);
         header.pack_end(&hide_panels_button);
         header.pack_end(&fullscreen_button);
@@ -154,12 +210,15 @@ impl Editor {
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
+        picture.set_halign(gtk::Align::Center);
+        picture.set_valign(gtk::Align::Center);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
-        let preview = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let preview = gtk::ScrolledWindow::new();
+        preview.set_child(Some(&picture));
+        preview.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         preview.set_hexpand(true);
         preview.set_vexpand(true);
-        preview.append(&picture);
 
         let metadata_label = gtk::Label::new(Some("No image selected"));
         metadata_label.set_wrap(true);
@@ -222,6 +281,48 @@ impl Editor {
         transform_grid.attach(&reset, 1, 1, 1, 1);
         transform_grid.attach(&flip_h, 0, 2, 1, 1);
         transform_grid.attach(&flip_v, 1, 2, 1, 1);
+        let zoom_out_button = gtk::Button::with_label("−");
+        zoom_out_button.set_tooltip_text(Some("Zoom out (Ctrl+scroll down)"));
+        let zoom_fit_button = gtk::Button::with_label("Fit");
+        zoom_fit_button.set_tooltip_text(Some("Fit the image in the window"));
+        let zoom_actual_button = gtk::Button::with_label("100%");
+        zoom_actual_button.set_tooltip_text(Some("Show at 100% zoom"));
+        let zoom_in_button = gtk::Button::with_label("+");
+        zoom_in_button.set_tooltip_text(Some("Zoom in (Ctrl+scroll up)"));
+        let zoom_label = gtk::Label::new(Some("Zoom: Fit"));
+        zoom_label.set_xalign(0.0);
+        let zoom_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        zoom_row.append(&zoom_out_button);
+        zoom_row.append(&zoom_fit_button);
+        zoom_row.append(&zoom_actual_button);
+        zoom_row.append(&zoom_in_button);
+        zoom_label.set_hexpand(true);
+        zoom_label.set_halign(gtk::Align::End);
+        zoom_row.append(&zoom_label);
+
+        let crop_switch = gtk::Switch::new();
+        let crop_x_spin = coordinate_spin();
+        let crop_y_spin = coordinate_spin();
+        let crop_width_spin = dimension_spin();
+        let crop_height_spin = dimension_spin();
+        crop_x_spin.set_sensitive(false);
+        crop_y_spin.set_sensitive(false);
+        crop_width_spin.set_sensitive(false);
+        crop_height_spin.set_sensitive(false);
+        let crop_grid = gtk::Grid::new();
+        crop_grid.set_row_spacing(8);
+        crop_grid.set_column_spacing(10);
+        crop_grid.attach(&gtk::Label::new(Some("Enable crop")), 0, 0, 1, 1);
+        crop_grid.attach(&crop_switch, 1, 0, 1, 1);
+        crop_grid.attach(&gtk::Label::new(Some("X")), 0, 1, 1, 1);
+        crop_grid.attach(&crop_x_spin, 1, 1, 1, 1);
+        crop_grid.attach(&gtk::Label::new(Some("Y")), 0, 2, 1, 1);
+        crop_grid.attach(&crop_y_spin, 1, 2, 1, 1);
+        crop_grid.attach(&gtk::Label::new(Some("Width")), 0, 3, 1, 1);
+        crop_grid.attach(&crop_width_spin, 1, 3, 1, 1);
+        crop_grid.attach(&gtk::Label::new(Some("Height")), 0, 4, 1, 1);
+        crop_grid.attach(&crop_height_spin, 1, 4, 1, 1);
+        let reset_crop_button = gtk::Button::with_label("Reset crop");
 
         let format_labels: Vec<&str> = OutputFormat::ALL
             .iter()
@@ -232,6 +333,9 @@ impl Editor {
         quality_spin.set_digits(0);
         quality_spin.set_numeric(true);
         quality_spin.set_value(90.0);
+        let preserve_metadata_switch = gtk::Switch::new();
+        preserve_metadata_switch.set_active(true);
+        let remove_gps_switch = gtk::Switch::new();
         let output_label = gtk::Label::new(Some(
             &initial_output
                 .as_ref()
@@ -257,9 +361,21 @@ impl Editor {
         export_grid.attach(&format_dropdown, 1, 0, 1, 1);
         export_grid.attach(&gtk::Label::new(Some("JPEG quality")), 0, 1, 1, 1);
         export_grid.attach(&quality_spin, 1, 1, 1, 1);
-        export_grid.attach(&gtk::Label::new(Some("Output folder")), 0, 2, 1, 1);
-        export_grid.attach(&output_row, 1, 2, 1, 1);
-        export_grid.attach(&export_panel_button, 0, 3, 2, 1);
+        export_grid.attach(&gtk::Label::new(Some("Preserve EXIF metadata")), 0, 2, 1, 1);
+        export_grid.attach(&preserve_metadata_switch, 1, 2, 1, 1);
+        export_grid.attach(&gtk::Label::new(Some("Remove GPS location")), 0, 3, 1, 1);
+        export_grid.attach(&remove_gps_switch, 1, 3, 1, 1);
+        export_grid.attach(&gtk::Label::new(Some("Output folder")), 0, 4, 1, 1);
+        export_grid.attach(&output_row, 1, 4, 1, 1);
+        export_grid.attach(&export_panel_button, 0, 5, 2, 1);
+        let export_progress = gtk::ProgressBar::new();
+        export_progress.set_visible(false);
+        export_progress.set_hexpand(true);
+        let cancel_button = gtk::Button::with_label("Cancel");
+        cancel_button.set_visible(false);
+        let export_progress_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        export_progress_row.append(&export_progress);
+        export_progress_row.append(&cancel_button);
         let supported_formats_button = gtk::Button::with_label("Supported formats");
 
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -277,8 +393,16 @@ impl Editor {
         controls.append(&section_heading("Transform"));
         controls.append(&transform_grid);
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        controls.append(&section_heading("Crop"));
+        controls.append(&crop_grid);
+        controls.append(&reset_crop_button);
+        controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        controls.append(&section_heading("View"));
+        controls.append(&zoom_row);
+        controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("Export"));
         controls.append(&export_grid);
+        controls.append(&export_progress_row);
         controls.append(&supported_formats_button);
 
         let controls_scroll = gtk::ScrolledWindow::builder()
@@ -326,6 +450,13 @@ impl Editor {
             right_separator,
             list,
             picture,
+            zoom: RefCell::new(ZoomMode::Fit),
+            zoom_label,
+            crop_switch,
+            crop_x_spin,
+            crop_y_spin,
+            crop_width_spin,
+            crop_height_spin,
             metadata_label,
             width_spin,
             height_spin,
@@ -336,16 +467,25 @@ impl Editor {
             filter_dropdown,
             format_dropdown,
             quality_spin,
+            preserve_metadata_switch,
+            remove_gps_switch,
             output_label,
             export_button: export_panel_button.clone(),
+            header_export_button: export_button.clone(),
+            recent_box,
+            recent_popover,
+            export_progress,
+            cancel_button,
             status,
             panels_hidden: Cell::new(false),
             files: RefCell::new(Vec::new()),
             output_dir: RefCell::new(initial_output),
             state: RefCell::new(state),
+            cancel_flag: RefCell::new(None),
             current: RefCell::new(None),
             transform: RefCell::new(Transform::default()),
             updating_dimensions: Cell::new(false),
+            updating_crop: Cell::new(false),
         });
 
         let weak = Rc::downgrade(&editor);
@@ -374,6 +514,42 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
+        previous_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.select_relative(-1);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        next_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.select_relative(1);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        zoom_out_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.zoom_by(0.8);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        zoom_fit_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.set_zoom_fit();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        zoom_actual_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.set_zoom_actual();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        zoom_in_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.zoom_by(1.25);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
         supported_formats_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.show_supported_formats();
@@ -398,6 +574,12 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
+        editor.recent_popover.connect_show(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.refresh_recent_popover();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
         let picture_click = gtk::GestureClick::new();
         picture_click.set_button(gtk::gdk::BUTTON_PRIMARY);
         picture_click.connect_released(move |_, n_press, _, _| {
@@ -409,6 +591,22 @@ impl Editor {
             }
         });
         editor.picture.add_controller(picture_click);
+        let weak = Rc::downgrade(&editor);
+        let zoom_scroll =
+            gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        zoom_scroll.connect_scroll(move |controller, _dx, dy| {
+            if controller
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            {
+                if let Some(editor) = weak.upgrade() {
+                    editor.zoom_by(if dy < 0.0 { 1.15 } else { 1.0 / 1.15 });
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        editor.picture.add_controller(zoom_scroll);
         let weak = Rc::downgrade(&editor);
         let shortcuts = gtk::EventControllerKey::new();
         shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -437,10 +635,42 @@ impl Editor {
                         gtk::glib::Propagation::Proceed
                     }
                 }
+                gtk::gdk::Key::Left
+                    if editor.panels_hidden.get() || editor.window.is_fullscreen() =>
+                {
+                    editor.select_relative(-1);
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Right
+                    if editor.panels_hidden.get() || editor.window.is_fullscreen() =>
+                {
+                    editor.select_relative(1);
+                    gtk::glib::Propagation::Stop
+                }
                 _ => gtk::glib::Propagation::Proceed,
             }
         });
         editor.window.add_controller(shortcuts);
+        let weak = Rc::downgrade(&editor);
+        let drop_target = gtk::DropTarget::new(
+            gtk::gdk::FileList::static_type(),
+            gtk::gdk::DragAction::COPY,
+        );
+        drop_target.connect_drop(move |_, value, _, _| {
+            let Ok(files) = value.get::<gtk::gdk::FileList>() else {
+                return false;
+            };
+            let paths: Vec<PathBuf> = files
+                .files()
+                .iter()
+                .filter_map(|file| file.path())
+                .collect();
+            if let Some(editor) = weak.upgrade() {
+                editor.add_paths(paths);
+            }
+            true
+        });
+        editor.window.add_controller(drop_target);
 
         let weak = Rc::downgrade(&editor);
         editor.list.connect_row_selected(move |_, row| {
@@ -485,6 +715,44 @@ impl Editor {
                 editor.on_width_changed(editor.width_spin.value());
             }
         });
+        let weak = Rc::downgrade(&editor);
+        editor.crop_switch.connect_active_notify(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.update_crop_controls();
+                editor.update_preview();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.crop_x_spin.connect_value_changed(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.on_crop_changed();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.crop_y_spin.connect_value_changed(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.on_crop_changed();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.crop_width_spin.connect_value_changed(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.on_crop_changed();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.crop_height_spin.connect_value_changed(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.on_crop_changed();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        reset_crop_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.reset_crop_fields();
+                editor.update_preview();
+            }
+        });
 
         let weak = Rc::downgrade(&editor);
         rotate_left.connect_clicked(move |_| {
@@ -508,6 +776,7 @@ impl Editor {
         flip_h.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.transform.borrow_mut().flip_h ^= true;
+                editor.reset_crop_fields();
                 editor.update_preview();
             }
         });
@@ -515,6 +784,7 @@ impl Editor {
         flip_v.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.transform.borrow_mut().flip_v ^= true;
+                editor.reset_crop_fields();
                 editor.update_preview();
             }
         });
@@ -533,8 +803,27 @@ impl Editor {
                 editor.quality_spin.set_sensitive(is_jpeg);
             }
         });
+        let weak = Rc::downgrade(&editor);
+        editor
+            .preserve_metadata_switch
+            .connect_active_notify(move |switch| {
+                if let Some(editor) = weak.upgrade() {
+                    editor.remove_gps_switch.set_sensitive(switch.is_active());
+                }
+            });
 
         editor.update_resize_controls();
+
+        let weak = Rc::downgrade(&editor);
+        editor.cancel_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                if let Some(flag) = editor.cancel_flag.borrow().as_ref() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                editor.cancel_button.set_sensitive(false);
+                editor.status.set_text("Cancelling export…");
+            }
+        });
 
         let weak = Rc::downgrade(&editor);
         let output_parent = window.clone();
@@ -598,6 +887,7 @@ impl Editor {
                     .and_then(|path| path.parent())
                     .map(Path::to_path_buf);
                 editor.remember_open_dir(first_dir.as_deref());
+                editor.record_recent_files(&paths);
                 editor.add_files(paths);
             }
         });
@@ -626,6 +916,7 @@ impl Editor {
             };
             if let Some(editor) = weak.upgrade() {
                 editor.remember_open_dir(Some(&path));
+                editor.record_recent_folder(&path);
                 let mut paths = Vec::new();
                 collect_images(&path, &mut paths);
                 paths.sort();
@@ -677,6 +968,32 @@ impl Editor {
         }
     }
 
+    fn add_paths(&self, paths: Vec<PathBuf>) {
+        let mut images = Vec::new();
+        let mut recent_files = Vec::new();
+        let mut recent_folders = Vec::new();
+        for path in paths {
+            if path.is_dir() {
+                recent_folders.push(path.clone());
+                collect_images(&path, &mut images);
+            } else if is_image_path(&path) {
+                recent_files.push(path.clone());
+                images.push(path);
+            }
+        }
+        self.record_recent_files(&recent_files);
+        for folder in recent_folders {
+            self.record_recent_folder(&folder);
+        }
+        images.sort();
+        images.dedup();
+        if images.is_empty() {
+            self.status.set_text("No supported image files in the drop");
+        } else {
+            self.add_files(images);
+        }
+    }
+
     fn select_index(&self, index: usize) {
         let Some(path) = self.files.borrow().get(index).cloned() else {
             return;
@@ -702,10 +1019,24 @@ impl Editor {
             Err(error) => {
                 self.current.replace(None);
                 self.picture.set_paintable(None::<&gtk::gdk::Texture>);
+                self.zoom.replace(ZoomMode::Fit);
+                self.update_zoom_label();
                 self.metadata_label.set_text("No image selected");
                 self.status.set_text(&error);
                 self.show_error("Could not load image", &error);
             }
+        }
+    }
+
+    fn select_relative(&self, delta: i32) {
+        let count = self.files.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let current = self.list.selected_row().map(|row| row.index()).unwrap_or(0);
+        let next = (current + delta).rem_euclid(count as i32);
+        if let Some(row) = self.list.row_at_index(next) {
+            self.list.select_row(Some(&row));
         }
     }
 
@@ -714,6 +1045,8 @@ impl Editor {
         self.metadata_label.set_text(&metadata_text(&info));
         self.current.replace(Some(Rc::new(image)));
         self.transform.replace(Transform::default());
+        self.zoom.replace(ZoomMode::Fit);
+        self.reset_crop_fields();
         self.set_dimensions(info.width, info.height);
         self.update_preview();
     }
@@ -748,6 +1081,43 @@ impl Editor {
         self.force_exact_switch.set_sensitive(resizing);
         self.keep_aspect_switch.set_sensitive(resizing && !exact);
         self.fill_mode_dropdown.set_sensitive(resizing && exact);
+    }
+
+    fn update_crop_controls(&self) {
+        let active = self.crop_switch.is_active();
+        self.crop_x_spin.set_sensitive(active);
+        self.crop_y_spin.set_sensitive(active);
+        self.crop_width_spin.set_sensitive(active);
+        self.crop_height_spin.set_sensitive(active);
+    }
+
+    fn on_crop_changed(&self) {
+        if self.updating_crop.get() {
+            return;
+        }
+        self.update_preview();
+    }
+
+    fn reset_crop_fields(&self) {
+        self.updating_crop.set(true);
+        self.crop_switch.set_active(false);
+        if let Some((width, height)) = self.source_dimensions() {
+            self.crop_x_spin.set_value(0.0);
+            self.crop_y_spin.set_value(0.0);
+            self.crop_width_spin.set_value(width as f64);
+            self.crop_height_spin.set_value(height as f64);
+        }
+        self.updating_crop.set(false);
+        self.update_crop_controls();
+    }
+
+    fn crop_rect(&self) -> Option<CropRect> {
+        self.crop_switch.is_active().then(|| CropRect {
+            x: self.crop_x_spin.value().round().max(0.0) as u32,
+            y: self.crop_y_spin.value().round().max(0.0) as u32,
+            width: self.crop_width_spin.value().round().max(1.0) as u32,
+            height: self.crop_height_spin.value().round().max(1.0) as u32,
+        })
     }
 
     fn show_panels(&self, visible: bool) {
@@ -802,6 +1172,134 @@ impl Editor {
         state.save();
     }
 
+    fn record_recent_files(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        for path in paths.iter().rev() {
+            state.recent_files.retain(|recent| recent != path);
+            state.recent_files.insert(0, path.clone());
+        }
+        state.recent_files.truncate(12);
+        state.save();
+    }
+
+    fn record_recent_folder(&self, folder: &Path) {
+        let mut state = self.state.borrow_mut();
+        state.recent_folders.retain(|recent| recent != folder);
+        state.recent_folders.insert(0, folder.to_path_buf());
+        state.recent_folders.truncate(8);
+        state.save();
+    }
+
+    fn refresh_recent_popover(self: &Rc<Self>) {
+        while let Some(child) = self.recent_box.first_child() {
+            self.recent_box.remove(&child);
+        }
+        let (files, folders) = {
+            let state = self.state.borrow();
+            (state.recent_files.clone(), state.recent_folders.clone())
+        };
+        let has_files = !files.is_empty();
+        if files.is_empty() && folders.is_empty() {
+            let label = gtk::Label::new(Some("No recent files or folders"));
+            label.add_css_class("dim-label");
+            self.recent_box.append(&label);
+            return;
+        }
+        if !files.is_empty() {
+            let heading = gtk::Label::new(Some("Recent files"));
+            heading.set_xalign(0.0);
+            heading.add_css_class("heading");
+            self.recent_box.append(&heading);
+            for path in files {
+                let label = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| path.display().to_string());
+                let button = gtk::Button::with_label(&label);
+                button.add_css_class("flat");
+                button.set_halign(gtk::Align::Fill);
+                button.set_tooltip_text(Some(&path.display().to_string()));
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(editor) = weak.upgrade() {
+                        editor.recent_popover.popdown();
+                        editor.open_recent_file(path.clone());
+                    }
+                });
+                self.recent_box.append(&button);
+            }
+        }
+        if !folders.is_empty() {
+            if has_files {
+                self.recent_box
+                    .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
+            let heading = gtk::Label::new(Some("Recent folders"));
+            heading.set_xalign(0.0);
+            heading.add_css_class("heading");
+            self.recent_box.append(&heading);
+            for path in folders {
+                let label = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| path.display().to_string());
+                let button = gtk::Button::with_label(&label);
+                button.add_css_class("flat");
+                button.set_halign(gtk::Align::Fill);
+                button.set_tooltip_text(Some(&path.display().to_string()));
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(editor) = weak.upgrade() {
+                        editor.recent_popover.popdown();
+                        editor.open_recent_folder(path.clone());
+                    }
+                });
+                self.recent_box.append(&button);
+            }
+        }
+    }
+
+    fn open_recent_file(&self, path: PathBuf) {
+        if !path.is_file() {
+            self.state
+                .borrow_mut()
+                .recent_files
+                .retain(|recent| recent != &path);
+            self.state.borrow().save();
+            self.status.set_text("Recent file no longer exists");
+            return;
+        }
+        self.record_recent_files(std::slice::from_ref(&path));
+        self.add_files(vec![path]);
+    }
+
+    fn open_recent_folder(&self, path: PathBuf) {
+        if !path.is_dir() {
+            self.state
+                .borrow_mut()
+                .recent_folders
+                .retain(|recent| recent != &path);
+            self.state.borrow().save();
+            self.status.set_text("Recent folder no longer exists");
+            return;
+        }
+        self.record_recent_folder(&path);
+        self.remember_open_dir(Some(&path));
+        let mut paths = Vec::new();
+        collect_images(&path, &mut paths);
+        paths.sort();
+        if paths.is_empty() {
+            self.status.set_text("No supported image files in folder");
+        } else {
+            self.add_files(paths);
+        }
+    }
+
     fn on_height_changed(&self, value: f64) {
         if self.updating_dimensions.get() || !self.keep_aspect_switch.is_active() {
             return;
@@ -833,15 +1331,45 @@ impl Editor {
         let current = transform.rotate_90 as i32;
         transform.rotate_90 = (current + delta).rem_euclid(4) as u8;
         drop(transform);
+        self.reset_crop_fields();
         self.update_preview();
     }
 
     fn reset_transform(&self) {
         self.transform.replace(Transform::default());
+        self.reset_crop_fields();
         if let Some((width, height)) = self.source_dimensions() {
             self.set_dimensions(width, height);
         }
         self.update_preview();
+    }
+
+    fn set_zoom_fit(&self) {
+        self.zoom.replace(ZoomMode::Fit);
+        self.update_preview();
+    }
+
+    fn set_zoom_actual(&self) {
+        self.zoom.replace(ZoomMode::Percent(1.0));
+        self.update_preview();
+    }
+
+    fn zoom_by(&self, factor: f64) {
+        let current = match *self.zoom.borrow() {
+            ZoomMode::Fit => 1.0,
+            ZoomMode::Percent(percent) => percent,
+        };
+        let next = (current * factor).clamp(0.1, 8.0);
+        self.zoom.replace(ZoomMode::Percent(next));
+        self.update_preview();
+    }
+
+    fn update_zoom_label(&self) {
+        let text = match *self.zoom.borrow() {
+            ZoomMode::Fit => "Zoom: Fit".to_string(),
+            ZoomMode::Percent(percent) => format!("Zoom: {:.0}%", percent * 100.0),
+        };
+        self.zoom_label.set_text(&text);
     }
 
     fn update_preview(&self) {
@@ -860,20 +1388,37 @@ impl Editor {
         if transform.flip_v {
             image = image.flipv();
         }
-        let preview = image.thumbnail(1400, 1000);
-        let mut bytes = Vec::new();
-        if preview
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
-            .is_err()
-        {
-            return;
+        if let Some(crop) = self.crop_rect() {
+            image = image_ops::apply_crop(&image, crop);
         }
-        if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_owned(bytes)) {
+        let zoom = *self.zoom.borrow();
+        let preview = match zoom {
+            ZoomMode::Fit => {
+                self.picture.set_content_fit(gtk::ContentFit::Contain);
+                self.picture.set_can_shrink(true);
+                self.picture.set_size_request(-1, -1);
+                image.thumbnail(1400, 1000)
+            }
+            ZoomMode::Percent(percent) => {
+                let percent = percent.clamp(0.1, 8.0);
+                let width = ((image.width() as f64) * percent).round().max(1.0) as u32;
+                let height = ((image.height() as f64) * percent).round().max(1.0) as u32;
+                self.picture.set_content_fit(gtk::ContentFit::Contain);
+                self.picture.set_can_shrink(false);
+                self.picture.set_size_request(width as i32, height as i32);
+                if width == image.width() && height == image.height() {
+                    image
+                } else if width > 6000 || height > 6000 {
+                    image.thumbnail(6000, 6000)
+                } else {
+                    image.resize_exact(width, height, image::imageops::FilterType::Lanczos3)
+                }
+            }
+        };
+        if let Some(texture) = texture_from_image(&preview) {
             self.picture.set_paintable(Some(&texture));
         }
+        self.update_zoom_label();
     }
 
     fn export_options(&self) -> ExportOptions {
@@ -903,6 +1448,9 @@ impl Editor {
             flip_v: transform.flip_v,
             format,
             quality: self.quality_spin.value().round().clamp(1.0, 100.0) as u8,
+            preserve_metadata: self.preserve_metadata_switch.is_active(),
+            remove_gps: self.remove_gps_switch.is_active(),
+            crop: self.crop_rect(),
         }
     }
 
@@ -959,8 +1507,10 @@ impl Editor {
     fn export_one(self: &Rc<Self>, source: PathBuf, target: PathBuf, options: ExportOptions) {
         let (sender, receiver) = mpsc::channel::<Result<(), String>>();
         let export_button = self.export_button.clone();
+        let header_export_button = self.header_export_button.clone();
         let status = self.status.clone();
         export_button.set_sensitive(false);
+        header_export_button.set_sensitive(false);
         status.set_text(&format!("Exporting {}…", target.display()));
         let status_target = target.clone();
         std::thread::spawn(move || {
@@ -972,17 +1522,20 @@ impl Editor {
             match receiver.try_recv() {
                 Ok(Ok(())) => {
                     export_button.set_sensitive(true);
+                    header_export_button.set_sensitive(true);
                     status.set_text(&format!("Exported {}", status_target.display()));
                     gtk::glib::ControlFlow::Break
                 }
                 Ok(Err(error)) => {
                     export_button.set_sensitive(true);
+                    header_export_button.set_sensitive(true);
                     status.set_text(&format!("Export failed: {error}"));
                     gtk::glib::ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     export_button.set_sensitive(true);
+                    header_export_button.set_sensitive(true);
                     status.set_text("Export failed");
                     gtk::glib::ControlFlow::Break
                 }
@@ -1007,60 +1560,109 @@ impl Editor {
             return;
         };
         let options = self.export_options();
-        let (sender, receiver) = mpsc::channel::<(usize, Vec<String>)>();
-        let export_button = self.export_button.clone();
-        let status = self.status.clone();
+        let total = files.len();
+        let (sender, receiver) = mpsc::channel::<BatchEvent>();
         let thread_dir = output_dir.clone();
-        export_button.set_sensitive(false);
-        status.set_text(&format!(
-            "Exporting {} image{}…",
-            files.len(),
-            if files.len() == 1 { "" } else { "s" }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.cancel_flag.borrow_mut() = Some(cancel.clone());
+        self.export_button.set_sensitive(false);
+        self.header_export_button.set_sensitive(false);
+        self.export_progress.set_fraction(0.0);
+        self.export_progress.set_visible(true);
+        self.cancel_button.set_visible(true);
+        self.cancel_button.set_sensitive(true);
+        self.status.set_text(&format!(
+            "Exporting {total} image{}…",
+            if total == 1 { "" } else { "s" }
         ));
 
         std::thread::spawn(move || {
-            let mut exported = 0usize;
-            let mut errors = Vec::new();
+            let mut cancelled = false;
             for source in files {
-                let target = image_ops::output_path(&source, &thread_dir, options.format);
-                match image_ops::export_image(&source, &target, &options) {
-                    Ok(()) => exported += 1,
-                    Err(error) => errors.push(format!("{}: {error}", source.display())),
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
                 }
+                let target = image_ops::output_path(&source, &thread_dir, options.format);
+                let error = image_ops::export_image(&source, &target, &options)
+                    .err()
+                    .map(|error| format!("{}: {error}", source.display()));
+                let _ = sender.send(BatchEvent::Item {
+                    success: error.is_none(),
+                    error,
+                });
             }
-            let _ = sender.send((exported, errors));
+            let _ = sender.send(BatchEvent::Done { cancelled });
         });
 
+        let weak = Rc::downgrade(self);
         let status_dir = output_dir.clone();
+        let mut completed = 0usize;
+        let mut exported = 0usize;
+        let mut errors = Vec::new();
         gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
-            match receiver.try_recv() {
-                Ok((exported, errors)) => {
-                    export_button.set_sensitive(true);
-                    if errors.is_empty() {
-                        status.set_text(&format!(
-                            "Exported {exported} image{} to {}",
-                            if exported == 1 { "" } else { "s" },
-                            status_dir.display()
-                        ));
-                    } else {
-                        status.set_text(&format!(
-                            "Exported {exported}; {} failed. {}",
-                            errors.len(),
-                            errors[0]
-                        ));
-                        for error in errors.iter().skip(1) {
-                            eprintln!("{error}");
+            let Some(editor) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            loop {
+                match receiver.try_recv() {
+                    Ok(BatchEvent::Item { success, error }) => {
+                        completed += 1;
+                        if success {
+                            exported += 1;
+                        } else if let Some(error) = error {
+                            errors.push(error);
                         }
+                        editor
+                            .export_progress
+                            .set_fraction(completed as f64 / total as f64);
+                        editor
+                            .status
+                            .set_text(&format!("Exporting {completed} of {total}…"));
                     }
-                    gtk::glib::ControlFlow::Break
-                }
-                Err(mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    export_button.set_sensitive(true);
-                    status.set_text("Export failed");
-                    gtk::glib::ControlFlow::Break
+                    Ok(BatchEvent::Done { cancelled }) => {
+                        editor.export_progress.set_visible(false);
+                        editor.cancel_button.set_visible(false);
+                        editor.cancel_button.set_sensitive(true);
+                        editor.export_button.set_sensitive(true);
+                        editor.header_export_button.set_sensitive(true);
+                        *editor.cancel_flag.borrow_mut() = None;
+                        if cancelled {
+                            editor.status.set_text(&format!(
+                                "Export cancelled after {completed} of {total} images ({exported} exported)"
+                            ));
+                        } else if errors.is_empty() {
+                            editor.status.set_text(&format!(
+                                "Exported {exported} image{} to {}",
+                                if exported == 1 { "" } else { "s" },
+                                status_dir.display()
+                            ));
+                        } else {
+                            editor.status.set_text(&format!(
+                                "Exported {exported}; {} failed. {}",
+                                errors.len(),
+                                errors[0]
+                            ));
+                            for error in errors.iter().skip(1) {
+                                eprintln!("{error}");
+                            }
+                        }
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        editor.export_progress.set_visible(false);
+                        editor.cancel_button.set_visible(false);
+                        editor.cancel_button.set_sensitive(true);
+                        editor.export_button.set_sensitive(true);
+                        editor.header_export_button.set_sensitive(true);
+                        *editor.cancel_flag.borrow_mut() = None;
+                        editor.status.set_text("Export failed");
+                        return gtk::glib::ControlFlow::Break;
+                    }
                 }
             }
+            gtk::glib::ControlFlow::Continue
         });
     }
 
@@ -1108,6 +1710,30 @@ fn dimension_spin() -> gtk::SpinButton {
     spin.set_width_chars(7);
     spin.set_value(1920.0);
     spin
+}
+
+fn coordinate_spin() -> gtk::SpinButton {
+    let spin = gtk::SpinButton::with_range(0.0, 100000.0, 1.0);
+    spin.set_digits(0);
+    spin.set_numeric(true);
+    spin.set_hexpand(true);
+    spin.set_width_chars(7);
+    spin.set_value(0.0);
+    spin
+}
+
+fn texture_from_image(image: &DynamicImage) -> Option<gtk::gdk::MemoryTexture> {
+    let rgba = image.to_rgba8();
+    let (width, height) = (rgba.width(), rgba.height());
+    let stride = width as usize * 4;
+    let bytes = gtk::glib::Bytes::from_owned(rgba.into_raw());
+    Some(gtk::gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride,
+    ))
 }
 
 fn collect_images(directory: &Path, output: &mut Vec<PathBuf>) {
@@ -1159,6 +1785,9 @@ fn metadata_text(info: &ImageInfo) -> String {
         info.bits_per_pixel,
         format_size(info.file_size)
     );
+    if let Some(profile) = &info.color_profile {
+        text.push_str(&format!("Color profile: {profile}\n"));
+    }
     if !info.exif.is_empty() {
         text.push_str("\nEXIF\n");
         for (label, value) in &info.exif {
