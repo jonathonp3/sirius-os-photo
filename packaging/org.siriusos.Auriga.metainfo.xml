@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.3.0" date="2026-12-18">
+      <description><p>Adds window-size memory, a keyboard shortcut reference, configurable batch filename patterns with width/height/index placeholders, and interactive drag-to-crop selection.</p></description>
+    </release>
     <release version="0.2.2" date="2026-12-18">
       <description><p>Adds a custom GTK4 CSS theme file picker to the Appearance settings, with persistent selection and Clear support.</p></description>
     </release>

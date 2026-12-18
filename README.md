@@ -20,12 +20,15 @@ decoding and encoding and `kamadak-exif` for camera metadata.
   blurred background, black, or white fill modes
 - Choose Nearest, Triangle, Catmull-Rom, or Lanczos3 resampling
 - Rotate 90° left/right or 180°, flip horizontally/vertically, and reset
-- Crop by pixel coordinates, with live preview and reset
+- Crop by pixel coordinates or drag on the photo, with live preview and reset
 - Batch export all loaded images in the background
 - Batch progress bar and Cancel button
+- Batch filename patterns with `{name}`, `{width}`, `{height}`, `{index}`, and
+  `{ext}` placeholders
 - Single-image export opens a Save dialog so the filename can be changed, for
   example to `folder.jpg`
 - Remembers the last open and export folders in `~/.config/auriga/state.json`
+- Remembers window size across launches
 - Recent files and folders in the **Recent** menu
 - Drag and drop images or folders onto the window
 - Preserve EXIF metadata or strip it; optionally remove GPS location
@@ -70,11 +73,15 @@ Settings persist in `~/.config/auriga/state.json` and include:
 - Default JPEG quality
 - Default resampling filter
 - Default exact-size mode
+- Default batch filename pattern
 - Preserve EXIF metadata default
 - Remove GPS location default
 - Theme: System / Light / Dark
 - Custom GTK4 CSS theme file (Choose / Clear)
 - Hide panels when entering fullscreen
+
+The window size is remembered automatically. The header menu also includes a
+**Keyboard shortcuts** reference.
 
 The custom theme picker loads a GTK4 CSS file and applies it above the normal
 application styles. Use **Clear** to return to the built-in System / Light /
@@ -97,6 +104,33 @@ export a non-progressive JPEG.
 
 Auriga's JPEG output is baseline/non-progressive. To use a different canvas
 fill, change **Exact-size mode** before exporting.
+
+## Batch filename patterns
+
+The batch filename pattern is configured under **Settings → Export defaults**.
+The default is:
+
+```text
+{name}.{ext}
+```
+
+Supported placeholders:
+
+```text
+{name}    source filename without extension
+{width}   output width after crop/resize
+{height}  output height after crop/resize
+{index}   batch position starting at 1
+{ext}     selected output extension
+```
+
+Example:
+
+```text
+{name}-{width}x{height}.{ext}
+```
+
+Existing files are never overwritten; Auriga adds a numeric suffix if needed.
 
 ## Supported formats
 
@@ -161,5 +195,4 @@ SHA-256 checksum.
 - Non-RGB ICC profiles are left unchanged with a warning in the metadata
   panel.
 - WebP output uses the Rust `image` crate's lossless encoder.
-- Crop uses pixel coordinate fields rather than an interactive drag-selection.
 - Watermark and color-adjustment tools are planned.

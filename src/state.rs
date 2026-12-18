@@ -15,6 +15,9 @@ pub struct AppSettings {
     pub theme: String,
     pub custom_theme_file: Option<PathBuf>,
     pub hide_panels_on_fullscreen: bool,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub filename_pattern: String,
 }
 
 impl Default for AppSettings {
@@ -29,6 +32,9 @@ impl Default for AppSettings {
             theme: "system".to_string(),
             custom_theme_file: None,
             hide_panels_on_fullscreen: false,
+            window_width: None,
+            window_height: None,
+            filename_pattern: "{name}.{ext}".to_string(),
         }
     }
 }
@@ -87,6 +93,9 @@ mod tests {
                 default_quality: 85,
                 theme: "dark".to_string(),
                 custom_theme_file: Some(PathBuf::from("/tmp/theme.css")),
+                window_width: Some(1100),
+                window_height: Some(700),
+                filename_pattern: "{name}-{width}x{height}.{ext}".to_string(),
                 ..AppSettings::default()
             },
         };
@@ -109,6 +118,12 @@ mod tests {
             parsed.settings.custom_theme_file,
             state.settings.custom_theme_file
         );
+        assert_eq!(parsed.settings.window_width, state.settings.window_width);
+        assert_eq!(parsed.settings.window_height, state.settings.window_height);
+        assert_eq!(
+            parsed.settings.filename_pattern,
+            state.settings.filename_pattern
+        );
     }
 
     #[test]
@@ -123,5 +138,8 @@ mod tests {
         assert_eq!(parsed.settings.theme, "system");
         assert!(parsed.settings.custom_theme_file.is_none());
         assert!(!parsed.settings.hide_panels_on_fullscreen);
+        assert!(parsed.settings.window_width.is_none());
+        assert!(parsed.settings.window_height.is_none());
+        assert_eq!(parsed.settings.filename_pattern, "{name}.{ext}");
     }
 }

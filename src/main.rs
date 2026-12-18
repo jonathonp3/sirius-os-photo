@@ -107,6 +107,7 @@ struct Editor {
     crop_y_spin: gtk::SpinButton,
     crop_width_spin: gtk::SpinButton,
     crop_height_spin: gtk::SpinButton,
+    crop_drag_start: Cell<(f64, f64)>,
     metadata_label: gtk::Label,
     width_spin: gtk::SpinButton,
     height_spin: gtk::SpinButton,
@@ -147,8 +148,8 @@ impl Editor {
         let window = adw::ApplicationWindow::builder()
             .application(application)
             .title("Auriga")
-            .default_width(1280)
-            .default_height(820)
+            .default_width(defaults.window_width.unwrap_or(1280).max(640) as i32)
+            .default_height(defaults.window_height.unwrap_or(820).max(480) as i32)
             .build();
         let custom_css_provider = load_custom_theme(defaults.custom_theme_file.as_deref());
 
@@ -192,8 +193,10 @@ impl Editor {
         menu_box.set_margin_start(8);
         menu_box.set_margin_end(8);
         let settings_menu_button = gtk::Button::with_label("Settings");
+        let shortcuts_menu_button = gtk::Button::with_label("Keyboard shortcuts");
         let about_menu_button = gtk::Button::with_label("About Auriga");
         menu_box.append(&settings_menu_button);
+        menu_box.append(&shortcuts_menu_button);
         menu_box.append(&about_menu_button);
         menu_popover.set_child(Some(&menu_box));
         let menu_button = gtk::MenuButton::new();
@@ -343,6 +346,12 @@ impl Editor {
         crop_grid.attach(&crop_width_spin, 1, 3, 1, 1);
         crop_grid.attach(&gtk::Label::new(Some("Height")), 0, 4, 1, 1);
         crop_grid.attach(&crop_height_spin, 1, 4, 1, 1);
+        let crop_hint = gtk::Label::new(Some(
+            "Enable crop, then drag on the photo to select a region.",
+        ));
+        crop_hint.set_wrap(true);
+        crop_hint.set_xalign(0.0);
+        crop_hint.add_css_class("dim-label");
         let reset_crop_button = gtk::Button::with_label("Reset crop");
 
         let format_labels: Vec<&str> = OutputFormat::ALL
@@ -422,6 +431,7 @@ impl Editor {
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("Crop"));
         controls.append(&crop_grid);
+        controls.append(&crop_hint);
         controls.append(&reset_crop_button);
         controls.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         controls.append(&section_heading("View"));
@@ -486,6 +496,7 @@ impl Editor {
             crop_y_spin,
             crop_width_spin,
             crop_height_spin,
+            crop_drag_start: Cell::new((0.0, 0.0)),
             metadata_label,
             width_spin,
             height_spin,
@@ -548,6 +559,14 @@ impl Editor {
             settings_menu_popover.popdown();
             if let Some(editor) = weak.upgrade() {
                 editor.show_settings();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        let shortcuts_menu_popover = menu_popover.clone();
+        shortcuts_menu_button.connect_clicked(move |_| {
+            shortcuts_menu_popover.popdown();
+            if let Some(editor) = weak.upgrade() {
+                editor.show_shortcuts();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -626,6 +645,20 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
+        editor.window.connect_close_request(move |window| {
+            if let Some(editor) = weak.upgrade() {
+                if !window.is_fullscreen() && !window.is_maximized() {
+                    let width = window.width().max(640) as u32;
+                    let height = window.height().max(480) as u32;
+                    editor.update_settings(|settings| {
+                        settings.window_width = Some(width);
+                        settings.window_height = Some(height);
+                    });
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&editor);
         let picture_click = gtk::GestureClick::new();
         picture_click.set_button(gtk::gdk::BUTTON_PRIMARY);
         picture_click.connect_released(move |_, n_press, _, _| {
@@ -637,6 +670,21 @@ impl Editor {
             }
         });
         editor.picture.add_controller(picture_click);
+        let weak = Rc::downgrade(&editor);
+        let crop_drag = gtk::GestureDrag::new();
+        crop_drag.set_button(gtk::gdk::BUTTON_PRIMARY);
+        crop_drag.connect_drag_begin(move |_, x, y| {
+            if let Some(editor) = weak.upgrade() {
+                editor.crop_drag_start.set((x, y));
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        crop_drag.connect_drag_end(move |_, offset_x, offset_y| {
+            if let Some(editor) = weak.upgrade() {
+                editor.finish_crop_drag(offset_x, offset_y);
+            }
+        });
+        editor.picture.add_controller(crop_drag);
         let weak = Rc::downgrade(&editor);
         let zoom_scroll =
             gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -1166,6 +1214,76 @@ impl Editor {
         })
     }
 
+    fn finish_crop_drag(&self, offset_x: f64, offset_y: f64) {
+        if !self.crop_switch.is_active() {
+            return;
+        }
+        let Some((full_width, full_height)) = self.source_dimensions() else {
+            return;
+        };
+        let current = self.crop_rect().unwrap_or(CropRect {
+            x: 0,
+            y: 0,
+            width: full_width,
+            height: full_height,
+        });
+        let current_x = current.x.min(full_width.saturating_sub(1));
+        let current_y = current.y.min(full_height.saturating_sub(1));
+        let current_width = current.width.min(full_width - current_x).max(1);
+        let current_height = current.height.min(full_height - current_y).max(1);
+        let widget_width = f64::from(self.picture.width());
+        let widget_height = f64::from(self.picture.height());
+        if widget_width <= 0.0 || widget_height <= 0.0 {
+            return;
+        }
+        let image_width = f64::from(current_width);
+        let image_height = f64::from(current_height);
+        let scale = (widget_width / image_width).min(widget_height / image_height);
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let draw_width = image_width * scale;
+        let draw_height = image_height * scale;
+        let content_x = (widget_width - draw_width) / 2.0;
+        let content_y = (widget_height - draw_height) / 2.0;
+        let (start_x, start_y) = self.crop_drag_start.get();
+        let end_x = start_x + offset_x;
+        let end_y = start_y + offset_y;
+        let map_x = |x: f64| ((x - content_x) / scale).clamp(0.0, image_width);
+        let map_y = |y: f64| ((y - content_y) / scale).clamp(0.0, image_height);
+        let start_x = map_x(start_x);
+        let start_y = map_y(start_y);
+        let end_x = map_x(end_x);
+        let end_y = map_y(end_y);
+        let min_x = start_x.min(end_x);
+        let max_x = start_x.max(end_x);
+        let min_y = start_y.min(end_y);
+        let max_y = start_y.max(end_y);
+        if max_x - min_x < 1.0 || max_y - min_y < 1.0 {
+            return;
+        }
+        let local_x = (min_x.floor() as u32).min(current_width.saturating_sub(1));
+        let local_y = (min_y.floor() as u32).min(current_height.saturating_sub(1));
+        let local_width = ((max_x - min_x).round().max(1.0) as u32).min(current_width - local_x);
+        let local_height = ((max_y - min_y).round().max(1.0) as u32).min(current_height - local_y);
+        let new_x = (current_x + local_x).min(full_width.saturating_sub(1));
+        let new_y = (current_y + local_y).min(full_height.saturating_sub(1));
+        let new_width = local_width.min(full_width - new_x).max(1);
+        let new_height = local_height.min(full_height - new_y).max(1);
+        self.updating_crop.set(true);
+        self.crop_x_spin.set_value(f64::from(new_x));
+        self.crop_y_spin.set_value(f64::from(new_y));
+        self.crop_width_spin.set_value(f64::from(new_width));
+        self.crop_height_spin.set_value(f64::from(new_height));
+        self.updating_crop.set(false);
+        self.update_crop_controls();
+        self.update_preview();
+        self.status.set_text(&format!(
+            "Crop selection: {}×{} at {},{}",
+            new_width, new_height, new_x, new_y
+        ));
+    }
+
     fn show_panels(&self, visible: bool) {
         self.header_bar.set_visible(visible);
         self.left_panel.set_visible(visible);
@@ -1606,6 +1724,7 @@ impl Editor {
             return;
         };
         let options = self.export_options();
+        let pattern = self.state.borrow().settings.filename_pattern.clone();
         let total = files.len();
         let (sender, receiver) = mpsc::channel::<BatchEvent>();
         let thread_dir = output_dir.clone();
@@ -1624,15 +1743,15 @@ impl Editor {
 
         std::thread::spawn(move || {
             let mut cancelled = false;
-            for source in files {
+            for (index, source) in files.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     cancelled = true;
                     break;
                 }
-                let target = image_ops::output_path(&source, &thread_dir, options.format);
-                let error = image_ops::export_image(&source, &target, &options)
-                    .err()
-                    .map(|error| format!("{}: {error}", source.display()));
+                let error =
+                    image_ops::export_batch_item(&source, &thread_dir, &options, &pattern, index)
+                        .err()
+                        .map(|error| format!("{}: {error}", source.display()));
                 let _ = sender.send(BatchEvent::Item {
                     success: error.is_none(),
                     error,
@@ -1730,16 +1849,18 @@ impl Editor {
     }
 
     fn set_custom_theme(&self, path: Option<PathBuf>) -> bool {
+        let provider = load_custom_theme(path.as_deref());
+        if path.is_some() && provider.is_none() {
+            return false;
+        }
         if let Some(display) = gtk::gdk::Display::default() {
             if let Some(provider) = self.custom_css_provider.borrow().as_ref() {
                 gtk::style_context_remove_provider_for_display(&display, provider);
             }
         }
-        let provider = load_custom_theme(path.as_deref());
-        let loaded = path.is_none() || provider.is_some();
         *self.custom_css_provider.borrow_mut() = provider;
         self.update_settings(|settings| settings.custom_theme_file = path);
-        loaded
+        true
     }
 
     fn show_settings(self: &Rc<Self>) {
@@ -1802,6 +1923,17 @@ impl Editor {
         fill_row.set_title("Default exact-size mode");
         fill_row.add_suffix(&fill_dropdown);
         export_group.add(&fill_row);
+
+        let pattern_entry = gtk::Entry::new();
+        pattern_entry.set_text(&settings.filename_pattern);
+        pattern_entry.set_width_chars(24);
+        pattern_entry.set_valign(gtk::Align::Center);
+        pattern_entry.set_placeholder_text(Some("{name}-{width}x{height}.{ext}"));
+        let pattern_row = adw::ActionRow::new();
+        pattern_row.set_title("Batch filename pattern");
+        pattern_row.set_subtitle("{name} {width} {height} {index} {ext}");
+        pattern_row.add_suffix(&pattern_entry);
+        export_group.add(&pattern_row);
 
         let preserve_row = adw::SwitchRow::new();
         preserve_row.set_title("Preserve EXIF metadata");
@@ -1905,6 +2037,13 @@ impl Editor {
                 let index = dropdown.selected();
                 editor.update_settings(|settings| settings.default_fill_mode = index);
                 editor.fill_mode_dropdown.set_selected(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        pattern_entry.connect_changed(move |entry| {
+            if let Some(editor) = weak.upgrade() {
+                let pattern = entry.text().to_string();
+                editor.update_settings(|settings| settings.filename_pattern = pattern);
             }
         });
         let weak = Rc::downgrade(self);
@@ -2024,6 +2163,25 @@ impl Editor {
             .license_type(gtk::License::MitX11)
             .build();
         dialog.present();
+    }
+
+    fn show_shortcuts(&self) {
+        let dialog = adw::AlertDialog::builder()
+            .heading("Keyboard shortcuts")
+            .body(
+                "F10 or H — hide / show panels\n\
+                 F11 — toggle fullscreen\n\
+                 Esc — leave fullscreen, or restore hidden panels\n\
+                 Left / Right — previous / next image (panel-hidden or fullscreen)\n\
+                 Ctrl+scroll — zoom in / out\n\
+                 Double-click the photo — hide / show panels\n\
+                 When zoomed: scroll to pan; use Fit, 100%, −, and + buttons",
+            )
+            .build();
+        dialog.add_response("close", "Close");
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+        dialog.present(Some(&self.window));
     }
 
     fn show_supported_formats(&self) {

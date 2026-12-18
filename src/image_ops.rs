@@ -322,6 +322,32 @@ fn is_heif_path(path: &Path) -> bool {
 }
 
 pub fn export_image(source: &Path, target: &Path, options: &ExportOptions) -> Result<(), String> {
+    let image = prepare_image(source, options)?;
+    save_prepared_image(&image, source, target, options)
+}
+
+pub fn export_batch_item(
+    source: &Path,
+    directory: &Path,
+    options: &ExportOptions,
+    pattern: &str,
+    index: usize,
+) -> Result<PathBuf, String> {
+    let image = prepare_image(source, options)?;
+    let name = expand_filename_pattern(
+        pattern,
+        source,
+        image.width(),
+        image.height(),
+        options.format,
+        index,
+    );
+    let target = unique_path(directory, &name);
+    save_prepared_image(&image, source, &target, options)?;
+    Ok(target)
+}
+
+fn prepare_image(source: &Path, options: &ExportOptions) -> Result<DynamicImage, String> {
     let mut image = load_image(source)?.image;
     for _ in 0..(options.rotate_90 % 4) {
         image = image.rotate90();
@@ -336,9 +362,17 @@ pub fn export_image(source: &Path, target: &Path, options: &ExportOptions) -> Re
         image = apply_crop(&image, crop);
     }
     image = resize_image(image, options);
+    Ok(image)
+}
 
+fn save_prepared_image(
+    image: &DynamicImage,
+    source: &Path,
+    target: &Path,
+    options: &ExportOptions,
+) -> Result<(), String> {
     let temp = temp_path(target);
-    let result = save_image(&image, &temp, options.format, options.quality);
+    let result = save_image(image, &temp, options.format, options.quality);
     if result.is_ok() && options.preserve_metadata && supports_metadata_output(options.format) {
         if let Err(error) = preserve_exif(source, &temp, options.remove_gps) {
             let _ = std::fs::remove_file(&temp);
@@ -358,6 +392,44 @@ pub fn export_image(source: &Path, target: &Path, options: &ExportOptions) -> Re
             Err(error)
         }
     }
+}
+
+pub fn expand_filename_pattern(
+    pattern: &str,
+    source: &Path,
+    width: u32,
+    height: u32,
+    format: OutputFormat,
+    index: usize,
+) -> String {
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("image");
+    let extension = format.extension();
+    let pattern = pattern.trim();
+    let mut name = if pattern.is_empty() {
+        format!("{stem}.{extension}")
+    } else {
+        pattern.to_string()
+    };
+    name = name
+        .replace("{name}", stem)
+        .replace("{width}", &width.to_string())
+        .replace("{height}", &height.to_string())
+        .replace("{index}", &(index + 1).to_string())
+        .replace("{ext}", extension)
+        .replace(['/', '\\'], "-");
+    let known_extension = Path::new(&name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(OutputFormat::from_extension)
+        .is_some();
+    if !known_extension {
+        name.push('.');
+        name.push_str(extension);
+    }
+    name
 }
 
 pub fn unique_path(directory: &Path, name: &str) -> PathBuf {
@@ -383,14 +455,6 @@ pub fn unique_path(directory: &Path, name: &str) -> PathBuf {
         }
         index += 1;
     }
-}
-
-pub fn output_path(source: &Path, directory: &Path, format: OutputFormat) -> PathBuf {
-    let stem = source
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("image");
-    unique_path(directory, &format!("{stem}.{}", format.extension()))
 }
 
 pub fn apply_crop(image: &DynamicImage, crop: CropRect) -> DynamicImage {
@@ -933,6 +997,87 @@ mod tests {
         export_image(&source, &target, &options).unwrap();
         let exported = image::open(&target).unwrap();
         assert_eq!((exported.width(), exported.height()), (40, 20));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn expands_batch_filename_patterns() {
+        assert_eq!(
+            expand_filename_pattern(
+                "{name}-{width}x{height}-{index}.{ext}",
+                Path::new("/tmp/photo.jpg"),
+                500,
+                375,
+                OutputFormat::Jpeg,
+                1,
+            ),
+            "photo-500x375-2.jpg"
+        );
+        assert_eq!(
+            expand_filename_pattern(
+                "{name}",
+                Path::new("/tmp/photo.jpg"),
+                500,
+                375,
+                OutputFormat::Png,
+                0,
+            ),
+            "photo.png"
+        );
+        assert_eq!(
+            expand_filename_pattern(
+                "../{name}",
+                Path::new("/tmp/photo.jpg"),
+                500,
+                375,
+                OutputFormat::Jpeg,
+                0,
+            ),
+            "..-photo.jpg"
+        );
+    }
+
+    #[test]
+    fn batch_export_uses_the_filename_pattern() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-pattern-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source.png");
+        image::RgbImage::from_pixel(100, 50, image::Rgb([30, 60, 90]))
+            .save(&source)
+            .unwrap();
+        let options = ExportOptions {
+            width: Some(50),
+            height: Some(50),
+            keep_aspect: true,
+            force_exact: true,
+            fill_mode: FillMode::White,
+            filter: Filter::Lanczos3,
+            rotate_90: 0,
+            flip_h: false,
+            flip_v: false,
+            format: OutputFormat::Png,
+            quality: 90,
+            preserve_metadata: false,
+            remove_gps: false,
+            crop: None,
+        };
+        let target = export_batch_item(
+            &source,
+            &directory,
+            &options,
+            "{name}-{width}x{height}.{ext}",
+            0,
+        )
+        .unwrap();
+        assert_eq!(target.file_name().unwrap(), "source-50x50.png");
+        assert!(target.is_file());
         let _ = std::fs::remove_dir_all(directory);
     }
 }
