@@ -69,6 +69,11 @@ struct Transform {
 
 struct Editor {
     window: adw::ApplicationWindow,
+    header_bar: adw::HeaderBar,
+    left_panel: gtk::Box,
+    right_panel: gtk::ScrolledWindow,
+    left_separator: gtk::Separator,
+    right_separator: gtk::Separator,
     list: gtk::ListBox,
     picture: gtk::Picture,
     metadata_label: gtk::Label,
@@ -84,6 +89,7 @@ struct Editor {
     output_label: gtk::Label,
     export_button: gtk::Button,
     status: gtk::Label,
+    panels_hidden: Cell<bool>,
     files: RefCell<Vec<PathBuf>>,
     output_dir: RefCell<Option<PathBuf>>,
     state: RefCell<State>,
@@ -115,9 +121,17 @@ impl Editor {
         let export_button = gtk::Button::with_label("Export all");
         export_button.add_css_class("suggested-action");
         export_button.set_sensitive(false);
+        let hide_panels_button = gtk::Button::with_label("Hide panels");
+        hide_panels_button.set_tooltip_text(Some("Hide all panels (F10 or H)"));
+        let fullscreen_button = gtk::Button::with_label("Fullscreen");
+        fullscreen_button.set_tooltip_text(Some(
+            "Toggle fullscreen (F11). Press F10 or H to hide or show panels.",
+        ));
         header.pack_start(&open_button);
         header.pack_start(&open_folder_button);
         header.pack_end(&export_button);
+        header.pack_end(&hide_panels_button);
+        header.pack_end(&fullscreen_button);
 
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
@@ -275,10 +289,12 @@ impl Editor {
         let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes.set_hexpand(true);
         panes.set_vexpand(true);
+        let left_separator = gtk::Separator::new(gtk::Orientation::Vertical);
+        let right_separator = gtk::Separator::new(gtk::Orientation::Vertical);
         panes.append(&left);
-        panes.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        panes.append(&left_separator);
         panes.append(&preview);
-        panes.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        panes.append(&right_separator);
         panes.append(&controls_scroll);
 
         let status = gtk::Label::new(Some("Open images to begin"));
@@ -301,6 +317,11 @@ impl Editor {
 
         let editor = Rc::new(Self {
             window: window.clone(),
+            header_bar: header,
+            left_panel: left,
+            right_panel: controls_scroll,
+            left_separator,
+            right_separator,
             list,
             picture,
             metadata_label,
@@ -316,6 +337,7 @@ impl Editor {
             output_label,
             export_button: export_panel_button.clone(),
             status,
+            panels_hidden: Cell::new(false),
             files: RefCell::new(Vec::new()),
             output_dir: RefCell::new(initial_output),
             state: RefCell::new(state),
@@ -349,6 +371,68 @@ impl Editor {
                 editor.export_all();
             }
         });
+        let weak = Rc::downgrade(&editor);
+        hide_panels_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.show_panels(false);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        fullscreen_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.toggle_fullscreen();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.window.connect_fullscreened_notify(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.show_panels(true);
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        let picture_click = gtk::GestureClick::new();
+        picture_click.set_button(gtk::gdk::BUTTON_PRIMARY);
+        picture_click.connect_released(move |_, n_press, _, _| {
+            if n_press == 2 {
+                if let Some(editor) = weak.upgrade() {
+                    let hidden = editor.panels_hidden.get();
+                    editor.show_panels(hidden);
+                }
+            }
+        });
+        editor.picture.add_controller(picture_click);
+        let weak = Rc::downgrade(&editor);
+        let shortcuts = gtk::EventControllerKey::new();
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        shortcuts.connect_key_pressed(move |_, key, _, _| {
+            let Some(editor) = weak.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            if key == gtk::gdk::Key::F10 || key == gtk::gdk::Key::h || key == gtk::gdk::Key::H {
+                let hidden = editor.panels_hidden.get();
+                editor.show_panels(hidden);
+                return gtk::glib::Propagation::Stop;
+            }
+            match key {
+                gtk::gdk::Key::F11 => {
+                    editor.toggle_fullscreen();
+                    gtk::glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Escape => {
+                    if editor.window.is_fullscreen() {
+                        editor.window.unfullscreen();
+                        gtk::glib::Propagation::Stop
+                    } else if editor.panels_hidden.get() {
+                        editor.show_panels(true);
+                        gtk::glib::Propagation::Stop
+                    } else {
+                        gtk::glib::Propagation::Proceed
+                    }
+                }
+                _ => gtk::glib::Propagation::Proceed,
+            }
+        });
+        editor.window.add_controller(shortcuts);
 
         let weak = Rc::downgrade(&editor);
         editor.list.connect_row_selected(move |_, row| {
@@ -656,6 +740,24 @@ impl Editor {
         self.force_exact_switch.set_sensitive(resizing);
         self.keep_aspect_switch.set_sensitive(resizing && !exact);
         self.fill_mode_dropdown.set_sensitive(resizing && exact);
+    }
+
+    fn show_panels(&self, visible: bool) {
+        self.header_bar.set_visible(visible);
+        self.left_panel.set_visible(visible);
+        self.right_panel.set_visible(visible);
+        self.left_separator.set_visible(visible);
+        self.right_separator.set_visible(visible);
+        self.status.set_visible(visible);
+        self.panels_hidden.set(!visible);
+    }
+
+    fn toggle_fullscreen(&self) {
+        if self.window.is_fullscreen() {
+            self.window.unfullscreen();
+        } else {
+            self.window.fullscreen();
+        }
     }
 
     fn apply_album_art_preset(&self) {

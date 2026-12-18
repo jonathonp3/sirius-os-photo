@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.1.4" date="2026-12-18">
+      <description><p>Adds fullscreen and picture-only viewing. Panels can be hidden with the header button, F10, H, or by double-clicking the photo; F11 toggles fullscreen and Escape restores the UI.</p></description>
+    </release>
     <release version="0.1.3" date="2026-12-18">
       <description><p>Single-image Export All now opens a Save dialog so the output filename can be chosen, and open/export folder choices are remembered across launches.</p></description>
     </release>

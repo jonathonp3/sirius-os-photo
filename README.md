@@ -26,6 +26,16 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - JPEG quality control
 - Safe output naming: existing files are never overwritten
 - EXIF orientation is applied when opening an image
+- Hide all panels for a clean picture-only view
+- Fullscreen mode with F11 and Escape
+
+## Viewer mode
+
+- **Hide panels** (header button, `F10`, or `H`) hides the header bar, image
+  list, controls, and status bar so only the photo remains.
+- Double-click the photo to hide or restore panels.
+- **Fullscreen** or `F11` toggles fullscreen.
+- `Escape` leaves fullscreen, or restores hidden panels when not fullscreen.
 
 ## Making 500×500 album art
 
