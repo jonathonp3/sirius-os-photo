@@ -42,6 +42,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Hide all panels for a clean picture-only view
 - Fullscreen mode with F11 and Escape
 - Previous/next image navigation, Fit/100% zoom, and Ctrl+scroll zoom
+- Print the current transformed/cropped image from the Print button or Ctrl+P
 
 ## Viewer mode
 

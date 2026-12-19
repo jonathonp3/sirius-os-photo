@@ -175,6 +175,8 @@ impl Editor {
         previous_button.set_tooltip_text(Some("Previous image (Left)"));
         let next_button = gtk::Button::from_icon_name("go-next-symbolic");
         next_button.set_tooltip_text(Some("Next image (Right)"));
+        let print_button = gtk::Button::with_label("Print");
+        print_button.set_tooltip_text(Some("Print current image (Ctrl+P)"));
         let recent_popover = gtk::Popover::new();
         let recent_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         recent_box.set_margin_top(8);
@@ -207,6 +209,7 @@ impl Editor {
         header.pack_start(&open_folder_button);
         header.pack_start(&previous_button);
         header.pack_start(&next_button);
+        header.pack_start(&print_button);
         header.pack_start(&recent_button);
         header.pack_end(&export_button);
         header.pack_end(&hide_panels_button);
@@ -590,6 +593,12 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
+        print_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.print_current();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
         zoom_out_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.zoom_by(0.8);
@@ -704,10 +713,14 @@ impl Editor {
         let weak = Rc::downgrade(&editor);
         let shortcuts = gtk::EventControllerKey::new();
         shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
-        shortcuts.connect_key_pressed(move |_, key, _, _| {
+        shortcuts.connect_key_pressed(move |_, key, _, modifiers| {
             let Some(editor) = weak.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
+            if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) && key == gtk::gdk::Key::p {
+                editor.print_current();
+                return gtk::glib::Propagation::Stop;
+            }
             if key == gtk::gdk::Key::F10 || key == gtk::gdk::Key::h || key == gtk::gdk::Key::H {
                 let hidden = editor.panels_hidden.get();
                 editor.show_panels(hidden);
@@ -1585,6 +1598,114 @@ impl Editor {
         self.update_zoom_label();
     }
 
+    fn printable_image(&self) -> Option<DynamicImage> {
+        let current = self.current.borrow().clone()?;
+        let transform = *self.transform.borrow();
+        let mut image = (*current).clone();
+        for _ in 0..(transform.rotate_90 % 4) {
+            image = image.rotate90();
+        }
+        if transform.flip_h {
+            image = image.fliph();
+        }
+        if transform.flip_v {
+            image = image.flipv();
+        }
+        if let Some(crop) = self.crop_rect() {
+            image = image_ops::apply_crop(&image, crop);
+        }
+        if image.width() > 3000 || image.height() > 3000 {
+            image = image.thumbnail(3000, 3000);
+        }
+        Some(image)
+    }
+
+    fn print_current(self: &Rc<Self>) {
+        let Some(image) = self.printable_image() else {
+            self.status.set_text("No image to print");
+            return;
+        };
+        let rgb = image.to_rgb8();
+        let width = rgb.width() as i32;
+        let height = rgb.height() as i32;
+        let Some(stride) = gtk::cairo::Format::Rgb24
+            .stride_for_width(width as u32)
+            .ok()
+        else {
+            self.status.set_text("Could not prepare image for printing");
+            return;
+        };
+        let mut data = vec![0u8; stride as usize * height as usize];
+        for (y, row) in rgb.rows().enumerate() {
+            let offset = y * stride as usize;
+            for (x, pixel) in row.enumerate() {
+                let index = offset + x * 4;
+                data[index] = pixel[2];
+                data[index + 1] = pixel[1];
+                data[index + 2] = pixel[0];
+            }
+        }
+        let Ok(surface) = gtk::cairo::ImageSurface::create_for_data(
+            data,
+            gtk::cairo::Format::Rgb24,
+            width,
+            height,
+            stride,
+        ) else {
+            self.status.set_text("Could not prepare image for printing");
+            return;
+        };
+        let surface = Rc::new(surface);
+        let image_width = f64::from(width);
+        let image_height = f64::from(height);
+
+        let operation = gtk::PrintOperation::new();
+        operation.set_unit(gtk::Unit::Points);
+        operation.set_n_pages(1);
+        operation.connect_draw_page(move |_, context, _| {
+            let cr = context.cairo_context();
+            let page_width = context.width();
+            let page_height = context.height();
+            let margin = 36.0;
+            let available_width = (page_width - margin * 2.0).max(1.0);
+            let available_height = (page_height - margin * 2.0).max(1.0);
+            let scale = (available_width / image_width).min(available_height / image_height);
+            let draw_width = image_width * scale;
+            let draw_height = image_height * scale;
+            let x = (page_width - draw_width) / 2.0;
+            let y = (page_height - draw_height) / 2.0;
+            let _ = cr.save();
+            cr.translate(x, y);
+            cr.scale(scale, scale);
+            if cr.set_source_surface(surface.as_ref(), 0.0, 0.0).is_ok() {
+                let _ = cr.paint();
+            }
+            let _ = cr.restore();
+        });
+
+        self.status.set_text("Opening print dialog…");
+        match operation.run(gtk::PrintOperationAction::PrintDialog, Some(&self.window)) {
+            Ok(gtk::PrintOperationResult::Error) => {
+                let message = operation
+                    .error()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "Unknown print error".to_string());
+                self.status.set_text(&format!("Print failed: {message}"));
+                self.show_error("Print failed", &message);
+            }
+            Ok(gtk::PrintOperationResult::Apply) => {
+                self.status.set_text("Printed image");
+            }
+            Ok(_) => {
+                self.status.set_text("Print cancelled");
+            }
+            Err(error) => {
+                self.status.set_text(&format!("Print failed: {error}"));
+                self.show_error("Print failed", &error.to_string());
+            }
+        }
+    }
+
     fn export_options(&self) -> ExportOptions {
         let format = OutputFormat::ALL
             .get(self.format_dropdown.selected() as usize)
@@ -2173,6 +2294,7 @@ impl Editor {
                  F11 — toggle fullscreen\n\
                  Esc — leave fullscreen, or restore hidden panels\n\
                  Left / Right — previous / next image (panel-hidden or fullscreen)\n\
+                 Ctrl+P — print the current image\n\
                  Ctrl+scroll — zoom in / out\n\
                  Double-click the photo — hide / show panels\n\
                  When zoomed: scroll to pan; use Fit, 100%, −, and + buttons",
