@@ -32,7 +32,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Recent files and folders in the **Recent** menu
 - Drag and drop images or folders onto the window
 - Preserve EXIF metadata or strip it; optionally remove GPS location
-- Settings window with persistent export defaults, theme, and fullscreen behavior
+- Settings window with persistent export defaults, theme, fullscreen behavior, and default image viewer control
 - Custom GTK4 CSS theme file picker with persistent selection
 - About dialog with version and project information
 - Export to JPEG, PNG, WebP, TIFF, or BMP
@@ -80,6 +80,7 @@ Settings persist in `~/.config/auriga/state.json` and include:
 - Theme: System / Light / Dark
 - Custom GTK4 CSS theme file (Choose / Clear)
 - Hide panels when entering fullscreen
+- Default image viewer (Set as Default)
 
 The window size is remembered automatically. The header menu also includes a
 **Keyboard shortcuts** reference.

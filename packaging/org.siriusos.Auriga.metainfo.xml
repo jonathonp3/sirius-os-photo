@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.3.2" date="2026-12-20">
+      <description><p>Add a Settings option to make Auriga the default GNOME image viewer for its supported image formats.</p></description>
+    </release>
     <release version="0.3.1" date="2026-12-20">
       <description><p>Add Print for the current transformed/cropped image through the system print dialog, plus a Print header button and Ctrl+P shortcut.</p></description>
     </release>

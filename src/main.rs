@@ -22,6 +22,21 @@ use crate::image_ops::{
 };
 use crate::state::{AppSettings, State};
 
+const IMAGE_MIME_TYPES: &[&str] = &[
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/tiff",
+    "image/bmp",
+    "image/gif",
+    "image/heic",
+    "image/heif",
+    "image/avif",
+    "image/heic-sequence",
+    "image/heif-sequence",
+    "image/avif-sequence",
+];
+
 thread_local! {
     static CURRENT_EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
 }
@@ -2109,6 +2124,24 @@ impl Editor {
         viewer_group.add(&hide_fullscreen_row);
         page.add(&viewer_group);
 
+        let defaults_group = adw::PreferencesGroup::new();
+        defaults_group.set_title("Default applications");
+        let image_viewer_row = adw::ActionRow::new();
+        image_viewer_row.set_title("Default image viewer");
+        image_viewer_row.set_subtitle(&image_viewer_default_subtitle());
+        let make_default_button = gtk::Button::with_label("Set as Default");
+        make_default_button.set_valign(gtk::Align::Center);
+        image_viewer_row.add_suffix(&make_default_button);
+        let image_viewer_row_for_button = image_viewer_row.clone();
+        make_default_button.connect_clicked(move |_| match set_auriga_as_default_image_viewer() {
+            Ok(_) => image_viewer_row_for_button.set_subtitle("Currently: Auriga"),
+            Err(error) => {
+                image_viewer_row_for_button.set_subtitle(&format!("Could not set default: {error}"))
+            }
+        });
+        defaults_group.add(&image_viewer_row);
+        page.add(&defaults_group);
+
         let about_group = adw::PreferencesGroup::new();
         about_group.set_title("About");
         let about_row = adw::ActionRow::new();
@@ -2320,6 +2353,99 @@ impl Editor {
         dialog.set_default_response(Some("close"));
         dialog.set_close_response("close");
         dialog.present(Some(&self.window));
+    }
+}
+
+fn desktop_entry_available(desktop_id: &str) -> bool {
+    gtk::glib::user_data_dir()
+        .join("applications")
+        .join(desktop_id)
+        .exists()
+        || std::path::Path::new("/usr/share/applications")
+            .join(desktop_id)
+            .exists()
+}
+
+fn auriga_desktop_id() -> Option<String> {
+    for desktop_id in ["org.siriusos.Auriga.desktop", "auriga.desktop"] {
+        if desktop_entry_available(desktop_id) {
+            return Some(desktop_id.to_string());
+        }
+    }
+    None
+}
+
+fn current_default_for_mime(mime: &str) -> Option<String> {
+    let output = std::process::Command::new("gio")
+        .args(["mime", mime])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first_line = text.lines().next()?;
+    let desktop_id = first_line.split('"').nth(1)?;
+    Some(desktop_id.to_string())
+}
+
+fn image_viewer_display_name(desktop_id: &str) -> String {
+    match desktop_id {
+        "org.gnome.Loupe.desktop" | "org.gnome.eog.desktop" | "org.gnome.gThumb.desktop" => {
+            "Image Viewer".to_string()
+        }
+        "auriga.desktop" | "org.siriusos.Auriga.desktop" => "Auriga".to_string(),
+        _ => desktop_id.to_string(),
+    }
+}
+
+fn image_viewer_default_subtitle() -> String {
+    match current_default_for_mime("image/jpeg") {
+        Some(desktop_id) => format!("Currently: {}", image_viewer_display_name(&desktop_id)),
+        None => "No default image viewer detected".to_string(),
+    }
+}
+
+fn set_mime_default(mime: &str, desktop_id: &str) -> Result<(), String> {
+    if let Ok(output) = std::process::Command::new("gio")
+        .args(["mime", mime, desktop_id])
+        .output()
+    {
+        if output.status.success() {
+            return Ok(());
+        }
+    }
+    match std::process::Command::new("xdg-mime")
+        .args(["default", desktop_id, mime])
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(if message.is_empty() {
+                format!("could not set {mime}")
+            } else {
+                message
+            })
+        }
+        Err(error) => Err(format!("could not run xdg-mime: {error}")),
+    }
+}
+
+fn set_auriga_as_default_image_viewer() -> Result<String, String> {
+    let desktop_id = auriga_desktop_id().ok_or_else(|| {
+        "No installed Auriga desktop entry found; integrate Auriga with Gearlever first".to_string()
+    })?;
+    let mut failures = 0;
+    for mime in IMAGE_MIME_TYPES {
+        if set_mime_default(mime, &desktop_id).is_err() {
+            failures += 1;
+        }
+    }
+    if failures == 0 {
+        Ok(desktop_id)
+    } else {
+        Err(format!(
+            "could not set {failures} of {} image associations",
+            IMAGE_MIME_TYPES.len()
+        ))
     }
 }
 
