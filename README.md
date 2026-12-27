@@ -12,6 +12,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Open single images, multiple images, or image folders
 - Open Apple HEIC/HEIF and AVIF photos and convert them to other formats
 - Preview the selected image with transparency support
+- GNOME-style icon header, native main menu, and a Loupe-style empty state for opening or dropping photos
 - Show format, dimensions, color type, bits per pixel, file size, and EXIF
   fields such as camera, lens, date, exposure, aperture, ISO, and focal length
 - Convert embedded RGB ICC profiles to sRGB for consistent display and export
@@ -34,7 +35,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Preserve EXIF metadata or strip it; optionally remove GPS location
 - Settings window with persistent export defaults, theme, fullscreen behavior, and default image viewer control
 - Custom GTK4 CSS theme file picker with persistent selection
-- About dialog with version and project information
+- Native GNOME About window with version and project information
 - Export to JPEG, PNG, WebP, TIFF, or BMP
 - JPEG quality control
 - Safe output naming: existing files are never overwritten
@@ -42,7 +43,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Hide all panels for a clean picture-only view
 - Fullscreen mode with F11 and Escape
 - Previous/next image navigation, Fit/100% zoom, and Ctrl+scroll zoom
-- Print the current transformed/cropped image from the Print button or Ctrl+P
+- Print the current transformed/cropped image from the main menu or Ctrl+P
 
 ## Viewer mode
 
@@ -53,7 +54,7 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - `Escape` leaves fullscreen, or restores hidden panels when not fullscreen.
 - **Left/Right** navigate between images while panels are hidden or in
   fullscreen. Header arrow buttons work at any time.
-- **Fit** and **100%** buttons change zoom; **Ctrl+scroll** zooms in or out.
+- The zoom-out, **Fit**, **100%**, and zoom-in buttons change zoom; **Ctrl+scroll** zooms in or out.
 
 ## Metadata and color
 

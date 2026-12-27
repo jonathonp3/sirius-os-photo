@@ -113,6 +113,7 @@ struct Editor {
     right_separator: gtk::Separator,
     list: gtk::ListBox,
     picture: gtk::Picture,
+    preview_stack: gtk::Stack,
     zoom: RefCell<ZoomMode>,
     zoom_label: gtk::Label,
     settings_window: RefCell<Option<adw::Window>>,
@@ -169,20 +170,18 @@ impl Editor {
         let custom_css_provider = load_custom_theme(defaults.custom_theme_file.as_deref());
 
         let header = adw::HeaderBar::new();
-        let title = gtk::Label::new(Some("Auriga"));
-        title.add_css_class("title");
+        let title = adw::WindowTitle::new("Auriga", "");
         header.set_title_widget(Some(&title));
 
-        let open_button = gtk::Button::with_label("Open");
+        let open_button = gtk::Button::from_icon_name("folder-open-symbolic");
         open_button.set_tooltip_text(Some("Open images"));
-        let open_folder_button = gtk::Button::with_label("Open folder");
-        open_folder_button.set_tooltip_text(Some("Open every image in a folder"));
+        open_button.set_action_name(Some("win.open"));
         let export_button = gtk::Button::with_label("Export all");
         export_button.add_css_class("suggested-action");
         export_button.set_sensitive(false);
-        let hide_panels_button = gtk::Button::with_label("Hide panels");
+        let hide_panels_button = gtk::Button::from_icon_name("view-conceal-symbolic");
         hide_panels_button.set_tooltip_text(Some("Hide all panels (F10 or H)"));
-        let fullscreen_button = gtk::Button::with_label("Fullscreen");
+        let fullscreen_button = gtk::Button::from_icon_name("view-fullscreen-symbolic");
         fullscreen_button.set_tooltip_text(Some(
             "Toggle fullscreen (F11). Press F10 or H to hide or show panels.",
         ));
@@ -190,8 +189,6 @@ impl Editor {
         previous_button.set_tooltip_text(Some("Previous image (Left)"));
         let next_button = gtk::Button::from_icon_name("go-next-symbolic");
         next_button.set_tooltip_text(Some("Next image (Right)"));
-        let print_button = gtk::Button::with_label("Print");
-        print_button.set_tooltip_text(Some("Print current image (Ctrl+P)"));
         let recent_popover = gtk::Popover::new();
         let recent_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         recent_box.set_margin_top(8);
@@ -200,31 +197,28 @@ impl Editor {
         recent_box.set_margin_end(8);
         recent_popover.set_child(Some(&recent_box));
         let recent_button = gtk::MenuButton::new();
-        recent_button.set_label("Recent");
+        recent_button.set_icon_name("document-open-recent-symbolic");
         recent_button.set_tooltip_text(Some("Recent files and folders"));
         recent_button.set_popover(Some(&recent_popover));
-        let menu_popover = gtk::Popover::new();
-        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        menu_box.set_margin_top(8);
-        menu_box.set_margin_bottom(8);
-        menu_box.set_margin_start(8);
-        menu_box.set_margin_end(8);
-        let settings_menu_button = gtk::Button::with_label("Settings");
-        let shortcuts_menu_button = gtk::Button::with_label("Keyboard shortcuts");
-        let about_menu_button = gtk::Button::with_label("About Auriga");
-        menu_box.append(&settings_menu_button);
-        menu_box.append(&shortcuts_menu_button);
-        menu_box.append(&about_menu_button);
-        menu_popover.set_child(Some(&menu_box));
+        let menu = gio::Menu::new();
+        let file_section = gio::Menu::new();
+        file_section.append(Some("Open…"), Some("win.open"));
+        file_section.append(Some("Open Folder…"), Some("win.open-folder"));
+        file_section.append(Some("Print…"), Some("win.print"));
+        let app_section = gio::Menu::new();
+        app_section.append(Some("Settings"), Some("win.settings"));
+        app_section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+        app_section.append(Some("About Auriga"), Some("win.about"));
+        menu.append_section(None, &file_section);
+        menu.append_section(None, &app_section);
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("open-menu-symbolic");
-        menu_button.set_tooltip_text(Some("Settings and About"));
-        menu_button.set_popover(Some(&menu_popover));
+        menu_button.set_primary(true);
+        menu_button.set_tooltip_text(Some("Main menu"));
+        menu_button.set_menu_model(Some(&menu));
         header.pack_start(&open_button);
-        header.pack_start(&open_folder_button);
         header.pack_start(&previous_button);
         header.pack_start(&next_button);
-        header.pack_start(&print_button);
         header.pack_start(&recent_button);
         header.pack_end(&export_button);
         header.pack_end(&hide_panels_button);
@@ -261,6 +255,28 @@ impl Editor {
         preview.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         preview.set_hexpand(true);
         preview.set_vexpand(true);
+        let empty_page = adw::StatusPage::new();
+        empty_page.set_icon_name(Some("folder-pictures-symbolic"));
+        empty_page.set_title("Open Photos");
+        empty_page.set_description(Some("Drag and drop images here"));
+        let empty_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        empty_actions.set_halign(gtk::Align::Center);
+        let empty_open_button = gtk::Button::with_label("Open Files…");
+        empty_open_button.add_css_class("pill");
+        empty_open_button.add_css_class("suggested-action");
+        empty_open_button.set_action_name(Some("win.open"));
+        let empty_folder_button = gtk::Button::with_label("Open Folder…");
+        empty_folder_button.add_css_class("pill");
+        empty_folder_button.set_action_name(Some("win.open-folder"));
+        empty_actions.append(&empty_open_button);
+        empty_actions.append(&empty_folder_button);
+        empty_page.set_child(Some(&empty_actions));
+        let preview_stack = gtk::Stack::new();
+        preview_stack.set_hexpand(true);
+        preview_stack.set_vexpand(true);
+        preview_stack.add_named(&preview, Some("image"));
+        preview_stack.add_named(&empty_page, Some("empty"));
+        preview_stack.set_visible_child_name("empty");
 
         let metadata_label = gtk::Label::new(Some("No image selected"));
         metadata_label.set_wrap(true);
@@ -323,14 +339,18 @@ impl Editor {
         transform_grid.attach(&reset, 1, 1, 1, 1);
         transform_grid.attach(&flip_h, 0, 2, 1, 1);
         transform_grid.attach(&flip_v, 1, 2, 1, 1);
-        let zoom_out_button = gtk::Button::with_label("−");
+        let zoom_out_button = gtk::Button::from_icon_name("zoom-out-symbolic");
         zoom_out_button.set_tooltip_text(Some("Zoom out (Ctrl+scroll down)"));
-        let zoom_fit_button = gtk::Button::with_label("Fit");
+        zoom_out_button.add_css_class("flat");
+        let zoom_fit_button = gtk::Button::from_icon_name("zoom-fit-best-symbolic");
         zoom_fit_button.set_tooltip_text(Some("Fit the image in the window"));
-        let zoom_actual_button = gtk::Button::with_label("100%");
+        zoom_fit_button.add_css_class("flat");
+        let zoom_actual_button = gtk::Button::from_icon_name("zoom-original-symbolic");
         zoom_actual_button.set_tooltip_text(Some("Show at 100% zoom"));
-        let zoom_in_button = gtk::Button::with_label("+");
+        zoom_actual_button.add_css_class("flat");
+        let zoom_in_button = gtk::Button::from_icon_name("zoom-in-symbolic");
         zoom_in_button.set_tooltip_text(Some("Zoom in (Ctrl+scroll up)"));
+        zoom_in_button.add_css_class("flat");
         let zoom_label = gtk::Label::new(Some("Zoom: Fit"));
         zoom_label.set_xalign(0.0);
         let zoom_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -474,7 +494,7 @@ impl Editor {
         let right_separator = gtk::Separator::new(gtk::Orientation::Vertical);
         panes.append(&left);
         panes.append(&left_separator);
-        panes.append(&preview);
+        panes.append(&preview_stack);
         panes.append(&right_separator);
         panes.append(&controls_scroll);
 
@@ -487,13 +507,10 @@ impl Editor {
         status.add_css_class("dim-label");
         status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&panes);
-        content.append(&status);
-
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&content));
+        toolbar.add_bottom_bar(&status);
+        toolbar.set_content(Some(&panes));
         window.set_content(Some(&toolbar));
 
         let editor = Rc::new(Self {
@@ -505,6 +522,7 @@ impl Editor {
             right_separator,
             list,
             picture,
+            preview_stack: preview_stack.clone(),
             zoom: RefCell::new(ZoomMode::Fit),
             zoom_label,
             settings_window: RefCell::new(None),
@@ -546,17 +564,23 @@ impl Editor {
             updating_crop: Cell::new(false),
         });
 
-        let weak = Rc::downgrade(&editor);
-        open_button.connect_clicked(move |_| {
-            if let Some(editor) = weak.upgrade() {
-                editor.open_files_dialog();
-            }
+        add_editor_action(&window, "open", &editor, |editor| {
+            editor.open_files_dialog();
         });
-        let weak = Rc::downgrade(&editor);
-        open_folder_button.connect_clicked(move |_| {
-            if let Some(editor) = weak.upgrade() {
-                editor.open_folder_dialog();
-            }
+        add_editor_action(&window, "open-folder", &editor, |editor| {
+            editor.open_folder_dialog();
+        });
+        add_editor_action(&window, "print", &editor, |editor| {
+            editor.print_current();
+        });
+        add_editor_action(&window, "settings", &editor, |editor| {
+            editor.show_settings();
+        });
+        add_editor_action(&window, "shortcuts", &editor, |editor| {
+            editor.show_shortcuts();
+        });
+        add_editor_action(&window, "about", &editor, |editor| {
+            editor.show_about();
         });
         let weak = Rc::downgrade(&editor);
         export_panel_button.connect_clicked(move |_| {
@@ -572,30 +596,6 @@ impl Editor {
             }
         });
         let weak = Rc::downgrade(&editor);
-        let settings_menu_popover = menu_popover.clone();
-        settings_menu_button.connect_clicked(move |_| {
-            settings_menu_popover.popdown();
-            if let Some(editor) = weak.upgrade() {
-                editor.show_settings();
-            }
-        });
-        let weak = Rc::downgrade(&editor);
-        let shortcuts_menu_popover = menu_popover.clone();
-        shortcuts_menu_button.connect_clicked(move |_| {
-            shortcuts_menu_popover.popdown();
-            if let Some(editor) = weak.upgrade() {
-                editor.show_shortcuts();
-            }
-        });
-        let weak = Rc::downgrade(&editor);
-        let about_menu_popover = menu_popover.clone();
-        about_menu_button.connect_clicked(move |_| {
-            about_menu_popover.popdown();
-            if let Some(editor) = weak.upgrade() {
-                editor.show_about();
-            }
-        });
-        let weak = Rc::downgrade(&editor);
         previous_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.select_relative(-1);
@@ -605,12 +605,6 @@ impl Editor {
         next_button.connect_clicked(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.select_relative(1);
-            }
-        });
-        let weak = Rc::downgrade(&editor);
-        print_button.connect_clicked(move |_| {
-            if let Some(editor) = weak.upgrade() {
-                editor.print_current();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -655,8 +649,14 @@ impl Editor {
                 editor.toggle_fullscreen();
             }
         });
+        let fullscreen_icon = fullscreen_button.clone();
         let weak = Rc::downgrade(&editor);
         editor.window.connect_fullscreened_notify(move |window| {
+            fullscreen_icon.set_icon_name(if window.is_fullscreen() {
+                "view-restore-symbolic"
+            } else {
+                "view-fullscreen-symbolic"
+            });
             if let Some(editor) = weak.upgrade() {
                 let hide = editor.state.borrow().settings.hide_panels_on_fullscreen;
                 editor.show_panels(!(hide && window.is_fullscreen()));
@@ -1565,7 +1565,13 @@ impl Editor {
     }
 
     fn update_preview(&self) {
-        let Some(current) = self.current.borrow().clone() else {
+        let current = self.current.borrow().clone();
+        self.preview_stack.set_visible_child_name(if current.is_some() {
+            "image"
+        } else {
+            "empty"
+        });
+        let Some(current) = current else {
             self.picture.set_paintable(None::<&gtk::gdk::Texture>);
             return;
         };
@@ -2012,8 +2018,7 @@ impl Editor {
             .default_height(680)
             .build();
         let header = adw::HeaderBar::new();
-        let title = gtk::Label::new(Some("Settings"));
-        title.add_css_class("title");
+        let title = adw::WindowTitle::new("Settings", "");
         header.set_title_widget(Some(&title));
         let page = adw::PreferencesPage::new();
 
@@ -2306,13 +2311,15 @@ impl Editor {
     }
 
     fn show_about(&self) {
-        let dialog = gtk::AboutDialog::builder()
+        let dialog = adw::AboutWindow::builder()
             .transient_for(&self.window)
             .modal(true)
-            .program_name("Auriga")
+            .application_name("Auriga")
+            .application_icon("org.siriusos.Auriga")
             .version(env!("CARGO_PKG_VERSION"))
+            .developer_name("Sirius OS")
+            .copyright("© 2026 Sirius OS contributors")
             .comments("Native photo resizer, converter, and viewer for Sirius OS\nGTK 4 · libadwaita · Rust")
-            .logo_icon_name("accessories-text-editor")
             .website("https://github.com/jonathonp3/sirius-os-photo")
             .license_type(gtk::License::MitX11)
             .build();
@@ -2330,7 +2337,7 @@ impl Editor {
                  Ctrl+P — print the current image\n\
                  Ctrl+scroll — zoom in / out\n\
                  Double-click the photo — hide / show panels\n\
-                 When zoomed: scroll to pan; use Fit, 100%, −, and + buttons",
+                 When zoomed: scroll to pan; use the zoom-out, Fit, 100%, and zoom-in buttons",
             )
             .build();
         dialog.add_response("close", "Close");
@@ -2354,6 +2361,24 @@ impl Editor {
         dialog.set_close_response("close");
         dialog.present(Some(&self.window));
     }
+}
+
+fn add_editor_action<F>(
+    window: &adw::ApplicationWindow,
+    name: &str,
+    editor: &Rc<Editor>,
+    handler: F,
+) where
+    F: Fn(&Rc<Editor>) + 'static,
+{
+    let weak = Rc::downgrade(editor);
+    let action = gio::SimpleAction::new(name, None);
+    action.connect_activate(move |_, _| {
+        if let Some(editor) = weak.upgrade() {
+            handler(&editor);
+        }
+    });
+    window.add_action(&action);
 }
 
 fn desktop_entry_available(desktop_id: &str) -> bool {
