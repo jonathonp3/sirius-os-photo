@@ -191,6 +191,10 @@ https://github.com/jonathonp3/sirius-os-photo/releases/tag/latest
 The release publishes `Auriga-<version>.AppImage`, its `.zsync`, and a
 SHA-256 checksum.
 
+The AppImage is built in GitHub Actions inside a Fedora 45 container using
+Fedora's GTK4 and libadwaita development packages. The installed AppImage uses
+the host Fedora libraries.
+
 ## Current limitations
 
 - EXIF metadata is preserved for JPEG, PNG, WebP, and TIFF; XMP and IPTC are

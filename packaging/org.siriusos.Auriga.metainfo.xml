@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.3.5" date="2026-12-29">
+      <description><p>Build the AppImage in a Fedora 45 container with Fedora's GTK4 and libadwaita development packages so the binary matches the Fedora runtime stack.</p></description>
+    </release>
     <release version="0.3.4" date="2026-12-27">
       <description><p>Adopt a Loupe-style GNOME header with icon-only controls, a native main menu and About window, zoom icon buttons, a bottom status bar, and an empty-state drop target.</p></description>
     </release>
