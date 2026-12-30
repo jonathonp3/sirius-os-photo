@@ -182,6 +182,23 @@ cargo build --locked
 
 ## Install
 
+### COPR RPM (Wolf-OS)
+
+Auriga is also available as the `sirius-os-photo` package from COPR:
+
+```bash
+sudo curl -Lo /etc/yum.repos.d/_copr_jonathonp3-sirius-os.repo \
+  "https://copr.fedorainfracloud.org/coprs/jonathonp3/sirius-os/repo/fedora-$(rpm -E %fedora)/jonathonp3-sirius-os-fedora-$(rpm -E %fedora).repo"
+sudo rpm-ostree install sirius-os-photo
+sudo systemctl reboot
+```
+
+Release tags are `v<version>`; pushing a tag builds an SRPM with vendored
+Cargo dependencies, submits it to COPR, and attaches it to a draft GitHub
+release.
+
+### AppImage
+
 Download the latest AppImage from:
 
 ```text
