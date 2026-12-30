@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.3.6" date="2026-12-30">
+      <description><p>Apply bundled Sweet and Space-dark libadwaita color overlays automatically under the System window theme, with custom CSS themes remaining the higher-priority override.</p></description>
+    </release>
     <release version="0.3.5" date="2026-12-29">
       <description><p>Build the AppImage in a Fedora 45 container with Fedora's GTK4 and libadwaita development packages so the binary matches the Fedora runtime stack.</p></description>
     </release>

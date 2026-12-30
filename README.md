@@ -79,6 +79,7 @@ Settings persist in `~/.config/auriga/state.json` and include:
 - Preserve EXIF metadata default
 - Remove GPS location default
 - Theme: System / Light / Dark
+- Automatic Sweet and Space-dark libadwaita overlays under Window theme System when no custom CSS theme is set
 - Custom GTK4 CSS theme file (Choose / Clear)
 - Hide panels when entering fullscreen
 - Default image viewer (Set as Default)
@@ -87,8 +88,9 @@ The window size is remembered automatically. The header menu also includes a
 **Keyboard shortcuts** reference.
 
 The custom theme picker loads a GTK4 CSS file and applies it above the normal
-application styles. Use **Clear** to return to the built-in System / Light /
-Dark theme.
+application styles. While a custom CSS theme is set, it also overrides the
+automatic Sweet/Space overlay. Use **Clear** to return to the built-in
+System / Light / Dark theme and automatic matching when System is active.
 
 ## Making 500×500 album art
 

@@ -39,6 +39,141 @@ const IMAGE_MIME_TYPES: &[&str] = &[
 
 thread_local! {
     static CURRENT_EDITOR: RefCell<Option<Rc<Editor>>> = const { RefCell::new(None) };
+    static THEME_WATCHERS_INSTALLED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct BundledTheme {
+    name: &'static str,
+    light: Option<&'static str>,
+    dark: &'static str,
+}
+
+const BUNDLED_THEMES: &[BundledTheme] = &[
+    BundledTheme {
+        name: "Sweet",
+        light: Some(include_str!("../themes/libadwaita/Sweet/light.css")),
+        dark: include_str!("../themes/libadwaita/Sweet/dark.css"),
+    },
+    BundledTheme {
+        name: "Sweet-Ambar",
+        light: Some(include_str!("../themes/libadwaita/Sweet-Ambar/light.css")),
+        dark: include_str!("../themes/libadwaita/Sweet-Ambar/dark.css"),
+    },
+    BundledTheme {
+        name: "Sweet-Ambar-Blue",
+        light: Some(include_str!("../themes/libadwaita/Sweet-Ambar-Blue/light.css")),
+        dark: include_str!("../themes/libadwaita/Sweet-Ambar-Blue/dark.css"),
+    },
+    BundledTheme {
+        name: "Sweet-Ambar-Blue-Dark",
+        light: None,
+        dark: include_str!("../themes/libadwaita/Sweet-Ambar-Blue-Dark/dark.css"),
+    },
+    BundledTheme {
+        name: "Sweet-Dark",
+        light: None,
+        dark: include_str!("../themes/libadwaita/Sweet-Dark/dark.css"),
+    },
+    BundledTheme {
+        name: "Sweet-mars",
+        light: None,
+        dark: include_str!("../themes/libadwaita/Sweet-mars/dark.css"),
+    },
+    BundledTheme {
+        name: "Space-dark",
+        light: Some(include_str!("../themes/libadwaita/Space-dark/light.css")),
+        dark: include_str!("../themes/libadwaita/Space-dark/dark.css"),
+    },
+];
+
+fn theme_overlay_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        gtk::glib::user_data_dir().join("themes"),
+        gtk::glib::home_dir().join(".themes"),
+    ];
+    dirs.extend(
+        gtk::glib::system_data_dirs()
+            .into_iter()
+            .map(|directory| directory.join("themes")),
+    );
+    dirs
+}
+
+fn safe_theme_name(theme_name: &str) -> bool {
+    !theme_name.is_empty()
+        && theme_name != "."
+        && theme_name != ".."
+        && !theme_name.contains('/')
+}
+
+fn find_theme_directory_overlay_in(
+    theme_dirs: &[PathBuf],
+    theme_name: &str,
+    dark: bool,
+) -> Option<PathBuf> {
+    if !safe_theme_name(theme_name) {
+        return None;
+    }
+    let preferred = if dark { "dark.css" } else { "light.css" };
+    let fallback = if dark { "light.css" } else { "dark.css" };
+    for theme_root in theme_dirs {
+        let overlay_dir = theme_root.join(theme_name).join("libadwaita");
+        for filename in [preferred, fallback] {
+            let path = overlay_dir.join(filename);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn bundled_theme(theme_name: &str, dark: bool) -> Option<&'static str> {
+    let theme = BUNDLED_THEMES
+        .iter()
+        .find(|theme| theme.name == theme_name)?;
+    if dark {
+        Some(theme.dark)
+    } else if let Some(light) = theme.light {
+        Some(light)
+    } else {
+        Some(theme.dark)
+    }
+}
+
+fn system_theme_overlay(theme_name: &str, dark: bool) -> Option<String> {
+    if let Some(path) =
+        find_theme_directory_overlay_in(&theme_overlay_dirs(), theme_name, dark)
+    {
+        if let Ok(css) = std::fs::read_to_string(path) {
+            return Some(css);
+        }
+    }
+    bundled_theme(theme_name, dark).map(str::to_string)
+}
+
+fn install_theme_watchers(editor: &Rc<Editor>) {
+    if THEME_WATCHERS_INSTALLED.with(|installed| installed.replace(true)) {
+        return;
+    }
+    let weak = Rc::downgrade(editor);
+    editor
+        .interface_settings
+        .connect_changed(Some("gtk-theme"), move |_, _| {
+            if let Some(editor) = weak.upgrade() {
+                if editor.state.borrow().settings.theme == "system" {
+                    editor.refresh_system_overlay();
+                }
+            }
+        });
+    let weak = Rc::downgrade(editor);
+    adw::StyleManager::default().connect_dark_notify(move |_| {
+        if let Some(editor) = weak.upgrade() {
+            if editor.state.borrow().settings.theme == "system" {
+                editor.refresh_system_overlay();
+            }
+        }
+    });
 }
 
 fn main() -> gtk::glib::ExitCode {
@@ -78,6 +213,8 @@ fn ensure_editor(application: &adw::Application) -> Rc<Editor> {
     }
     let editor = Editor::new(application);
     CURRENT_EDITOR.with(|slot| *slot.borrow_mut() = Some(editor.clone()));
+    editor.refresh_system_overlay();
+    install_theme_watchers(&editor);
     editor
 }
 
@@ -118,6 +255,8 @@ struct Editor {
     zoom_label: gtk::Label,
     settings_window: RefCell<Option<adw::Window>>,
     custom_css_provider: RefCell<Option<gtk::CssProvider>>,
+    system_overlay_provider: RefCell<Option<gtk::CssProvider>>,
+    interface_settings: gio::Settings,
     crop_switch: gtk::Switch,
     crop_x_spin: gtk::SpinButton,
     crop_y_spin: gtk::SpinButton,
@@ -527,6 +666,8 @@ impl Editor {
             zoom_label,
             settings_window: RefCell::new(None),
             custom_css_provider: RefCell::new(custom_css_provider),
+            system_overlay_provider: RefCell::new(None),
+            interface_settings: gio::Settings::new("org.gnome.desktop.interface"),
             crop_switch,
             crop_x_spin,
             crop_y_spin,
@@ -2002,7 +2143,34 @@ impl Editor {
         }
         *self.custom_css_provider.borrow_mut() = provider;
         self.update_settings(|settings| settings.custom_theme_file = path);
+        self.refresh_system_overlay();
         true
+    }
+
+    fn refresh_system_overlay(&self) {
+        let display = gtk::gdk::Display::default();
+        let active = self.state.borrow().settings.theme == "system"
+            && self.custom_css_provider.borrow().is_none();
+        let css = if active {
+            let theme_name = self.interface_settings.string("gtk-theme");
+            system_theme_overlay(&theme_name, adw::StyleManager::default().is_dark())
+        } else {
+            None
+        };
+        let Some(display) = display else { return };
+        if let Some(previous) = self.system_overlay_provider.borrow_mut().take() {
+            gtk::style_context_remove_provider_for_display(&display, &previous);
+        }
+        if let Some(css) = css {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(&css);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            *self.system_overlay_provider.borrow_mut() = Some(provider);
+        }
     }
 
     fn show_settings(self: &Rc<Self>) {
@@ -2099,6 +2267,9 @@ impl Editor {
         theme_dropdown.set_valign(gtk::Align::Center);
         let theme_row = adw::ActionRow::new();
         theme_row.set_title("Window theme");
+        theme_row.set_subtitle(
+            "System matches bundled Sweet/Space-dark themes unless a custom CSS theme is set",
+        );
         theme_row.add_suffix(&theme_dropdown);
         appearance_group.add(&theme_row);
         let custom_theme_row = adw::ActionRow::new();
@@ -2233,6 +2404,7 @@ impl Editor {
                 };
                 editor.update_settings(|settings| settings.theme = theme.to_string());
                 apply_theme(theme);
+                editor.refresh_system_overlay();
             }
         });
         let weak = Rc::downgrade(self);
@@ -2611,5 +2783,70 @@ fn format_size(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else {
         format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod theme_overlay_tests {
+    use super::{bundled_theme, find_theme_directory_overlay_in};
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "auriga-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn bundled_overlays_cover_supported_themes() {
+        for theme in [
+            "Sweet",
+            "Sweet-Ambar",
+            "Sweet-Ambar-Blue",
+            "Sweet-Ambar-Blue-Dark",
+            "Sweet-Dark",
+            "Sweet-mars",
+            "Space-dark",
+        ] {
+            assert!(bundled_theme(theme, true).is_some(), "{theme} dark");
+        }
+        assert!(bundled_theme("Sweet", false).is_some());
+        assert!(bundled_theme("Space-dark", false).is_some());
+        assert!(bundled_theme("Not-A-Theme", true).is_none());
+    }
+
+    #[test]
+    fn theme_directory_overlay_prefers_requested_mode() {
+        let root = temp_dir("overlays");
+        let overlay_dir = root.join("themes/Sweet-Test/libadwaita");
+        std::fs::create_dir_all(&overlay_dir).unwrap();
+        let dark = overlay_dir.join("dark.css");
+        let light = overlay_dir.join("light.css");
+        std::fs::write(&dark, "/* dark */").unwrap();
+        std::fs::write(&light, "/* light */").unwrap();
+        let theme_dirs = vec![root.join("themes")];
+
+        assert_eq!(
+            find_theme_directory_overlay_in(&theme_dirs, "Sweet-Test", true),
+            Some(dark.clone())
+        );
+        assert_eq!(
+            find_theme_directory_overlay_in(&theme_dirs, "Sweet-Test", false),
+            Some(light)
+        );
+        std::fs::remove_file(overlay_dir.join("light.css")).unwrap();
+        assert_eq!(
+            find_theme_directory_overlay_in(&theme_dirs, "Sweet-Test", false),
+            Some(dark)
+        );
+        assert!(find_theme_directory_overlay_in(&theme_dirs, "../Sweet-Test", false).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
