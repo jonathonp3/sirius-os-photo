@@ -26,6 +26,8 @@ decoding and encoding and `kamadak-exif` for camera metadata.
 - Batch progress bar and Cancel button
 - Batch filename patterns with `{name}`, `{width}`, `{height}`, `{index}`, and
   `{ext}` placeholders
+- Headless agent support through a stdio MCP server for inspecting, listing,
+  converting, and batch-exporting images without opening a window
 - Single-image export opens a Save dialog so the filename can be changed, for
   example to `folder.jpg`
 - Remembers the last open and export folders in `~/.config/auriga/state.json`
@@ -152,6 +154,32 @@ Example:
 ```
 
 Existing files are never overwritten; Auriga adds a numeric suffix if needed.
+
+## Agent support
+
+Auriga can run as a headless stdio MCP server:
+
+```bash
+auriga --mcp
+```
+
+For an AppImage installation, use:
+
+```bash
+/path/to/Auriga-<version>.AppImage --mcp
+```
+
+The MCP process uses the same image decoder, EXIF handling, export pipeline,
+filename patterns, and safe output naming as the app. It exposes three tools:
+`inspect_image`, `list_images`, and `process_images`. Agents can read image and
+EXIF metadata, discover supported files, and crop, resize, rotate, flip,
+convert, and batch-export images without opening a GUI window. Sources are never
+modified, existing files are never overwritten, and the MCP process does not
+read or write Auriga's saved settings. This is a headless file pipeline; it does
+not control or inspect a running Auriga window.
+
+See [docs/AGENT.md](docs/AGENT.md) for the protocol details, tool schemas,
+option mapping, safety guarantees, and limitations.
 
 ## Supported formats
 

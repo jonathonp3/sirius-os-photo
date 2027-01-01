@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-photo</url>
   <releases>
+    <release version="0.3.7" date="2027-01-02">
+      <description><p>Add headless agent support through an MCP stdio server for inspecting image metadata, listing supported images, and running the real crop/resize/rotate/convert/batch pipeline with safe output naming. The server runs without opening a window and never modifies source files or app settings.</p></description>
+    </release>
     <release version="0.3.6" date="2026-12-30">
       <description><p>Apply bundled Sweet and Space-dark libadwaita color overlays automatically under the System window theme, with custom CSS themes remaining the higher-priority override.</p></description>
     </release>

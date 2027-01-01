@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use exif::{In, Reader as ExifReader, Tag};
+use exif::{Context, In, Reader as ExifReader, Tag};
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{
@@ -12,6 +12,33 @@ use little_exif::exif_tag::ExifTag;
 use little_exif::ifd::ExifTagGroup;
 use little_exif::metadata::Metadata;
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "tga", "heic", "heif", "hif",
+    "avif", "avis",
+];
+
+pub fn supported_image_format(extension: &str) -> Option<&'static str> {
+    match extension.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some("JPEG"),
+        "png" => Some("PNG"),
+        "webp" => Some("WebP"),
+        "tif" | "tiff" => Some("TIFF"),
+        "bmp" => Some("BMP"),
+        "gif" => Some("GIF"),
+        "tga" => Some("TGA"),
+        "heic" | "heif" | "hif" => Some("HEIC/HEIF"),
+        "avif" | "avis" => Some("AVIF"),
+        _ => None,
+    }
+}
+
+pub fn is_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|extension| SUPPORTED_IMAGE_EXTENSIONS.contains(&extension.as_str()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -155,8 +182,12 @@ pub struct ImageInfo {
     pub color: String,
     pub bits_per_pixel: u32,
     pub color_profile: Option<String>,
+    pub embedded_icc_profile: Option<bool>,
     pub file_size: u64,
     pub exif: Vec<(String, String)>,
+    pub orientation: Option<u8>,
+    pub orientation_applied: bool,
+    pub gps_present: bool,
 }
 
 pub struct LoadedImage {
@@ -181,9 +212,17 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         .into_decoder()
         .map_err(|error| format!("could not create a decoder for {}: {error}", path.display()))?;
     let icc_profile = decoder.icc_profile().ok().flatten();
+    let embedded_icc_profile = Some(
+        icc_profile
+            .as_ref()
+            .is_some_and(|profile| !profile.is_empty()),
+    );
     let mut image = DynamicImage::from_decoder(decoder)
         .map_err(|error| format!("could not decode {}: {error}", path.display()))?;
-    let orientation = read_orientation(path);
+    let exif = read_exif_summary(path);
+    let orientation =
+        Orientation::from_exif(exif.orientation.unwrap_or(1)).unwrap_or(Orientation::NoTransforms);
+    let orientation_applied = orientation != Orientation::NoTransforms;
     image.apply_orientation(orientation);
     let (image, color_profile) = apply_embedded_profile(image, icc_profile);
     let color = image.color();
@@ -197,8 +236,12 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         color: format!("{color:?}"),
         bits_per_pixel: u32::from(color.bytes_per_pixel()) * 8,
         color_profile,
+        embedded_icc_profile,
         file_size,
-        exif: read_exif(path),
+        exif: exif.fields,
+        orientation: exif.orientation,
+        orientation_applied,
+        gps_present: exif.gps_present,
     };
     Ok(LoadedImage { image, info })
 }
@@ -229,6 +272,7 @@ fn load_heif_image(path: &Path) -> Result<LoadedImage, String> {
     let file_size = std::fs::metadata(path)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
+    let exif = read_exif_summary(path);
     Ok(LoadedImage {
         image: DynamicImage::ImageRgba8(image),
         info: ImageInfo {
@@ -238,8 +282,12 @@ fn load_heif_image(path: &Path) -> Result<LoadedImage, String> {
             color: "Rgba8 (sRGB)".to_string(),
             bits_per_pixel: 32,
             color_profile: Some("decoded to sRGB".to_string()),
+            embedded_icc_profile: None,
             file_size,
-            exif: Vec::new(),
+            exif: exif.fields,
+            orientation: exif.orientation,
+            orientation_applied: false,
+            gps_present: exif.gps_present,
         },
     })
 }
@@ -434,7 +482,7 @@ pub fn expand_filename_pattern(
 
 pub fn unique_path(directory: &Path, name: &str) -> PathBuf {
     let candidate = directory.join(name);
-    if !candidate.exists() {
+    if candidate.symlink_metadata().is_err() {
         return candidate;
     }
     let path = Path::new(name);
@@ -450,7 +498,7 @@ pub fn unique_path(directory: &Path, name: &str) -> PathBuf {
             None => format!("{stem}-{index}"),
         };
         let candidate = directory.join(file_name);
-        if !candidate.exists() {
+        if candidate.symlink_metadata().is_err() {
             return candidate;
         }
         index += 1;
@@ -630,29 +678,28 @@ fn remove_gps_tags(metadata: &mut Metadata) {
     metadata.remove_tag_by_hex_group(0x8825, ExifTagGroup::GENERIC);
 }
 
-fn read_orientation(path: &Path) -> Orientation {
-    let Ok(file) = File::open(path) else {
-        return Orientation::NoTransforms;
-    };
-    let mut reader = BufReader::new(file);
-    let Ok(exif) = ExifReader::new().read_from_container(&mut reader) else {
-        return Orientation::NoTransforms;
-    };
-    let value = exif
-        .get_field(Tag::Orientation, In::PRIMARY)
-        .and_then(|field| field.value.get_uint(0))
-        .unwrap_or(1) as u8;
-    Orientation::from_exif(value).unwrap_or(Orientation::NoTransforms)
+#[derive(Default)]
+struct ExifSummary {
+    orientation: Option<u8>,
+    fields: Vec<(String, String)>,
+    gps_present: bool,
 }
 
-fn read_exif(path: &Path) -> Vec<(String, String)> {
+fn read_exif_summary(path: &Path) -> ExifSummary {
     let Ok(file) = File::open(path) else {
-        return Vec::new();
+        return ExifSummary::default();
     };
     let mut reader = BufReader::new(file);
     let Ok(exif) = ExifReader::new().read_from_container(&mut reader) else {
-        return Vec::new();
+        return ExifSummary::default();
     };
+    let orientation = exif
+        .get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0))
+        .and_then(|value| u8::try_from(value).ok());
+    let gps_present = exif
+        .fields()
+        .any(|field| field.tag.context() == Context::Gps);
     let tags = [
         (Tag::Make, "Camera make"),
         (Tag::Model, "Camera model"),
@@ -663,13 +710,28 @@ fn read_exif(path: &Path) -> Vec<(String, String)> {
         (Tag::FocalLength, "Focal length"),
         (Tag::LensModel, "Lens"),
     ];
-    tags.into_iter()
+    let fields = tags
+        .into_iter()
         .filter_map(|(tag, label)| {
             let field = exif.get_field(tag, In::PRIMARY)?;
-            let value = field.display_value().with_unit(&exif).to_string();
+            let value = clean_exif_text(field.display_value().with_unit(&exif).to_string());
             (!value.trim().is_empty()).then(|| (label.to_string(), value))
         })
-        .collect()
+        .collect();
+    ExifSummary {
+        orientation,
+        fields,
+        gps_present,
+    }
+}
+
+fn clean_exif_text(value: String) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        value
+    }
 }
 
 fn format_label(format: ImageFormat) -> &'static str {
@@ -879,6 +941,26 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("photo.jpg"), b"first").unwrap();
+        assert_eq!(
+            unique_path(&directory, "photo.jpg"),
+            directory.join("photo-2.jpg")
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unique_names_avoid_existing_symlinks() {
+        let directory = std::env::temp_dir().join(format!(
+            "auriga-symlink-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::os::unix::fs::symlink("missing.jpg", directory.join("photo.jpg")).unwrap();
         assert_eq!(
             unique_path(&directory, "photo.jpg"),
             directory.join("photo-2.jpg")

@@ -1,3 +1,4 @@
+mod agent;
 mod image_ops;
 mod state;
 
@@ -177,6 +178,9 @@ fn install_theme_watchers(editor: &Rc<Editor>) {
 }
 
 fn main() -> gtk::glib::ExitCode {
+    if std::env::args().skip(1).any(|argument| argument == "--mcp") {
+        return agent::run_mcp();
+    }
     if std::env::args().any(|argument| argument == "--version") {
         println!("auriga {}", env!("CARGO_PKG_VERSION"));
         return gtk::glib::ExitCode::SUCCESS;
@@ -2728,28 +2732,7 @@ fn collect_images(directory: &Path, output: &mut Vec<PathBuf>) {
 }
 
 fn is_image_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some(
-            "jpg"
-                | "jpeg"
-                | "png"
-                | "webp"
-                | "tif"
-                | "tiff"
-                | "bmp"
-                | "gif"
-                | "tga"
-                | "heic"
-                | "heif"
-                | "hif"
-                | "avif"
-                | "avis"
-        )
-    )
+    image_ops::is_image_path(path)
 }
 
 fn metadata_text(info: &ImageInfo) -> String {

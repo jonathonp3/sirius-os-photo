@@ -83,6 +83,13 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md
 
 %changelog
+* Fri Jan 02 2027 Jonathon P <jonathon@sirius-os> - 0.3.7-1
+- Add a headless MCP stdio server for inspecting image metadata, listing
+  supported images, and running Auriga’s crop/resize/rotate/convert/batch
+  pipeline with safe output naming.
+- Share EXIF orientation/GPS handling and harden unique-name generation
+  against existing symlinks.
+
 * Wed Dec 30 2026 Jonathon P <jonathon@sirius-os> - 0.3.5-1
 - Add the initial COPR RPM for Wolf-OS.
 - Build with vendored Cargo dependencies for offline COPR builds.
